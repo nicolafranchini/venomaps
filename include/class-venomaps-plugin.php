@@ -473,7 +473,7 @@ class Venomaps_Plugin {
 			$url = 'https://wordpress.org/support/plugin/venomaps/reviews/?rate=5#new-post'; // Inserisci lo slug corretto del plugin.
 			$text = sprintf(
 				// Translators: plugin rating page.
-				__( 'If you like <strong>VenoMaps</strong> please leave us a <a href="%s" target="_blank">★★★★★</a> rating. A huge thanks in advance!', 'venobox' ),
+				__( 'If you like <strong>VenoMaps</strong> please leave us a <a href="%s" target="_blank">★★★★★</a> rating. A huge thanks in advance!', 'venomaps' ),
 				$url
 			);
 		}
@@ -631,6 +631,7 @@ class Venomaps_Plugin {
 			return;
 		}
 
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Justification: Informational admin notice displayed after a redirect; no state-changing action is performed here. The nonce was already verified during the duplication action that triggered this redirect.
 		if ( isset( $_GET['saved'] ) && 'post_duplicate_created' === $_GET['saved'] ) { ?>
 			<div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'Copy created', 'venomaps' ); ?></p></div>;
 			<?php
@@ -688,9 +689,10 @@ class Venomaps_Plugin {
 	 * @param string $file      url of the file.
 	 * @param string $delimiter url delimiter , or ;.
 	 *
-	 * @return parsed file
+	 * @return array|false
 	 */
 	public function parse_csv( $file, $delimiter ) {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Justification: WP_Filesystem does not support remote HTTP URLs natively; the file arrives as attachment.url from the Media Manager, requiring allow_url_fopen via fopen().
 		$handle = fopen( $file, 'r' );
 		if ( ! $handle ) {
 			return false;
@@ -700,6 +702,7 @@ class Venomaps_Plugin {
 		// Leggiamo l'intestazione.
 		$header = fgetcsv( $handle, null, $delimiter );
 		if ( ! $header ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 			fclose( $handle );
 			return false;
 		}
@@ -712,6 +715,7 @@ class Venomaps_Plugin {
 
 		// 1. Verifica la presenza dei campi obbligatori
 		if ( ! in_array( 'lat', $header ) || ! in_array( 'lon', $header ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 			fclose( $handle );
 			return false;
 		}
@@ -734,6 +738,7 @@ class Venomaps_Plugin {
 			}
 			$parsed[] = $item;
 		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 		fclose( $handle );
 		return $parsed;
 	}
@@ -952,13 +957,20 @@ class Venomaps_Plugin {
 
 		// Parametri basemap vettoriale (GeoJSON) salvati come post meta per-mappa.
 		$is_vector             = ! empty( $styledata['is_vector'] );
-		$vector_pattern        = $is_vector ? sanitize_key( get_post_meta( $map_id, 'venomaps_vector_pattern', true ) ?: $styledata['pattern'] ?? '' ) : '';
-		$vector_land_color     = $is_vector ? sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_land_color', true ) ?: $styledata['default_color'] ?? '#38bdf8' ) : '';
-		$vector_background_color = $is_vector ? sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_background_color', true ) ?: $styledata['default_bg'] ?? '#0f172a' ) : '';
-		$vector_symbol_shape   = $is_vector ? sanitize_key( get_post_meta( $map_id, 'venomaps_vector_symbol_shape', true ) ?: $styledata['default_shape'] ?? 'circle' ) : '';
-		$vector_symbol_size    = $is_vector ? absint( get_post_meta( $map_id, 'venomaps_vector_symbol_size', true ) ?: $styledata['default_size'] ?? 2 ) : 0;
-		$vector_show_names     = $is_vector ? (int) get_post_meta( $map_id, 'venomaps_vector_show_names', true ) ?: ( $styledata['show_names'] ?? false ? 1 : 0 ) : 0;
-		$vector_show_boundaries= $is_vector ? (int) get_post_meta( $map_id, 'venomaps_vector_show_boundaries', true ) ?: ( $styledata['show_boundaries'] ?? true ? 1 : 0 ) : 1;
+		$vector_pattern_meta   = sanitize_key( get_post_meta( $map_id, 'venomaps_vector_pattern', true ) );
+		$vector_pattern        = $is_vector ? ( '' !== $vector_pattern_meta ? $vector_pattern_meta : ( $styledata['pattern'] ?? '' ) ) : '';
+		$vector_land_color_meta = sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_land_color', true ) );
+		$vector_land_color     = $is_vector ? ( '' !== $vector_land_color_meta ? $vector_land_color_meta : ( $styledata['default_color'] ?? '#38bdf8' ) ) : '';
+		$vector_background_color_meta = sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_background_color', true ) );
+		$vector_background_color     = $is_vector ? ( '' !== $vector_background_color_meta ? $vector_background_color_meta : ( $styledata['default_bg'] ?? '#0f172a' ) ) : '';
+		$vector_symbol_shape_meta = sanitize_key( get_post_meta( $map_id, 'venomaps_vector_symbol_shape', true ) );
+		$vector_symbol_shape   = $is_vector ? ( '' !== $vector_symbol_shape_meta ? $vector_symbol_shape_meta : ( $styledata['default_shape'] ?? 'circle' ) ) : '';
+		$vector_symbol_size_meta = absint( get_post_meta( $map_id, 'venomaps_vector_symbol_size', true ) );
+		$vector_symbol_size    = $is_vector ? ( ! empty( $vector_symbol_size_meta ) ? $vector_symbol_size_meta : ( $styledata['default_size'] ?? 2 ) ) : 0;
+		$vector_show_names_meta = (int) get_post_meta( $map_id, 'venomaps_vector_show_names', true );
+		$vector_show_names      = $is_vector ? ( ! empty( $vector_show_names_meta ) ? $vector_show_names_meta : ( $styledata['show_names'] ?? false ? 1 : 0 ) ) : 0;
+		$vector_show_boundaries_meta = (int) get_post_meta( $map_id, 'venomaps_vector_show_boundaries', true );
+		$vector_show_boundaries      = $is_vector ? ( ! empty( $vector_show_boundaries_meta ) ? $vector_show_boundaries_meta : ( $styledata['show_boundaries'] ?? true ? 1 : 0 ) ) : 1;
 
 		// Vector basemap (GeoJSON): fit-to-features solo se il centro è il default.
 		$vector_fit_center = ( $lat === $this->default_coords['lat'] && $lon === $this->default_coords['lon'] );
@@ -984,7 +996,7 @@ class Venomaps_Plugin {
 			'vector_symbol_shape'   => $vector_symbol_shape,
 			'vector_symbol_size'    => $vector_symbol_size,
 			'vector_show_names'     => $vector_show_names,
-			'vector_show_boundaries'=> $vector_show_boundaries,
+			'vector_show_boundaries' => $vector_show_boundaries,
 			'vector_url'              => $is_vector ? $this->get_vector_pattern_url( $vector_pattern ) : '',
 			'vector_fit_center'     => $vector_fit_center,
 		);
@@ -1026,7 +1038,6 @@ class Venomaps_Plugin {
 
 				$infobox = isset( $marker['infobox'] ) && strlen( $marker['infobox'] ) ? $marker['infobox'] : '';
 
-				// if ( '' !== $infobox && ! preg_match( '/<[a-z][\s\S]*>/i', $infobox ) ) {
 				if ( '' !== $infobox && ! preg_match( '/<(?:br|\/?p)\b[^>]*>/i', $infobox ) ) {
 					$infobox = nl2br( $infobox );
 				}
@@ -1192,12 +1203,12 @@ class Venomaps_Plugin {
 					'is_vector'    => true,
 					'pattern'      => $pattern_key,
 					'pattern_url'  => $this->get_vector_pattern_url( $pattern_key ),
-					'default_shape'=> isset( $pattern_data['default_shape'] ) ? $pattern_data['default_shape'] : 'circle',
-					'default_size' => isset( $pattern_data['default_size'] ) ? $pattern_data['default_size'] : 2,
-					'default_color'=> isset( $pattern_data['default_color'] ) ? $pattern_data['default_color'] : '#38bdf8',
+					'default_shape' => isset( $pattern_data['default_shape'] ) ? $pattern_data['default_shape'] : 'circle',
+					'default_size'  => isset( $pattern_data['default_size'] ) ? $pattern_data['default_size'] : 2,
+					'default_color' => isset( $pattern_data['default_color'] ) ? $pattern_data['default_color'] : '#38bdf8',
 					'default_bg'   => isset( $pattern_data['default_bg'] ) ? $pattern_data['default_bg'] : '#0f172a',
 					'show_names'   => isset( $pattern_data['show_names'] ) ? $pattern_data['show_names'] : false,
-					'show_boundaries'=> isset( $pattern_data['show_boundaries'] ) ? $pattern_data['show_boundaries'] : true,
+					'show_boundaries' => isset( $pattern_data['show_boundaries'] ) ? $pattern_data['show_boundaries'] : true,
 				);
 			}
 		}

@@ -5,7 +5,7 @@ Contributors: nicolafranchini
 Version: 2.2.4
 Stable tag: 2.2.4
 Tested up to: 7.2
-Requires at least: 4.0
+Requires at least: 5.0
 Requires PHP: 7.4
 Plugin Name: VenoMaps
 Plugin URI: https://veno.es/venomaps/

@@ -232,7 +232,7 @@ class Venomaps_Options {
 			}
 		}
 
-		return apply_filters( 'validate_options', $valid_fields, $values );
+		return apply_filters( 'venomaps_validate_options', $valid_fields, $values );
 	}
 
 	/**
