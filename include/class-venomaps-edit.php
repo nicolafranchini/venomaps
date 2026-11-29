@@ -284,7 +284,7 @@ class Venomaps_Edit {
 						} elseif ( is_array( $value ) ) {
 							echo '<optgroup label="' . esc_attr( $key ) . '">';
 							foreach ( $value['maps'] as $sub_key => $sub_value ) {
-								if ( isset( $sub_value['url'] ) && strlen( $sub_value['url'] ) ) {
+								if ( ( isset( $sub_value['url'] ) && strlen( $sub_value['url'] ) ) || 'geojsonvector' === $key ) {
 									?>
 								<option <?php selected( $stylekey, $key . '_' . $sub_key ); ?> value="<?php echo esc_attr( $key ) . '_' . esc_attr( $sub_key ); ?>"><?php echo esc_attr( $sub_value['name'] ); ?></option>
 									<?php
@@ -299,6 +299,93 @@ class Venomaps_Edit {
 			</div>
 			<?php // translators: "Settings Page" is the link to plugins settings page. ?>
 			<p><?php printf( esc_html__( 'Add more Map Styles inside %1$sSettings Page%2$s.', 'venomaps' ), '<a target="_blank" href="' . esc_url( admin_url( 'edit.php?post_type=venomaps&page=venomaps' ) ) . '">', '</a>' ); // XSS ok. ?></p>
+			<hr>
+
+			<?php
+			// --- BASemap VETTORIALE: impostazioni per-mappa ---
+			$vector_pattern       = get_post_meta( $post->ID, 'venomaps_vector_pattern', true );
+			$vector_land_color    = get_post_meta( $post->ID, 'venomaps_vector_land_color', true );
+			$vector_background_color = get_post_meta( $post->ID, 'venomaps_vector_background_color', true );
+			$vector_symbol_shape  = get_post_meta( $post->ID, 'venomaps_vector_symbol_shape', true );
+			$vector_symbol_size   = get_post_meta( $post->ID, 'venomaps_vector_symbol_size', true );
+			$vector_show_names    = get_post_meta( $post->ID, 'venomaps_vector_show_names', true );
+			$vector_show_boundaries = get_post_meta( $post->ID, 'venomaps_vector_show_boundaries', true );
+
+			// Determina se lo stile attuale è vettoriale.
+			$is_vector_style = ( isset( $styledata['is_vector'] ) && $styledata['is_vector'] );
+
+			// Pattern disponibili (da $vector_patterns).
+			$vector_patterns = $this->plugin->get_vector_patterns();
+
+			// Default del pattern selezionato (usa i dati dello stile se disponibili).
+			$pattern_key     = $vector_pattern ?: ( $is_vector_style ? ( $styledata['pattern'] ?? '' ) : '' );
+			$pattern_data    = isset( $vector_patterns[ $pattern_key ] ) ? $vector_patterns[ $pattern_key ] : array();
+			$default_shape   = $pattern_data['default_shape'] ?? 'circle';
+			$default_size    = $pattern_data['default_size'] ?? 2;
+			$default_color   = $pattern_data['default_color'] ?? '#38bdf8';
+			$default_bg      = $pattern_data['default_bg'] ?? '#0f172a';
+			$default_names   = $pattern_data['show_names'] ?? false;
+			$default_bounds  = $pattern_data['show_boundaries'] ?? true;
+
+			$shape_options = array(
+				'circle'   => __( 'Circle', 'venomaps' ),
+				'square'   => __( 'Square', 'venomaps' ),
+				'triangle' => __( 'Triangle', 'venomaps' ),
+				'diamond'  => __( 'Diamond', 'venomaps' ),
+				'hexagon'  => __( 'Hexagon', 'venomaps' ),
+				'cross'    => __( 'Cross', 'venomaps' ),
+			);
+			?>
+			<div class="wpol-form-group" id="vmap-vector-settings" style="<?php echo ! $is_vector_style && empty( $vector_pattern ) ? 'display:none;' : ''; ?>">
+				<strong><?php esc_html_e( 'Customize Map', 'venomaps' ); ?></strong>
+
+
+	<div class="vmap-flex vmap-flex-collapse">
+
+				<div class="wpol-form-group vmap-vector-field-land_color">
+					<label><?php esc_html_e( 'Land color', 'venomaps' ); ?></label>
+					<div class="vmap-color-picker" data-field="venomaps_vector_land_color" data-default-color="<?php echo esc_attr( $default_color ); ?>"></div>
+					<input type="hidden" name="venomaps_vector_land_color" value="<?php echo esc_attr( $vector_land_color ?: $default_color ); ?>">
+				</div>
+
+				<div class="wpol-form-group vmap-vector-field-background_color">
+					<label><?php esc_html_e( 'Background color', 'venomaps' ); ?></label>
+					<div class="vmap-color-picker" data-field="venomaps_vector_background_color" data-default-color="<?php echo esc_attr( $default_bg ); ?>"></div>
+					<input type="hidden" name="venomaps_vector_background_color" value="<?php echo esc_attr( $vector_background_color ?: $default_bg ); ?>">
+				</div>
+
+				<div class="wpol-form-group vmap-vector-field-symbol_shape vmap-vector-shape-only">
+					<label><?php esc_html_e( 'Shape', 'venomaps' ); ?></label>
+					<select name="venomaps_vector_symbol_shape" class="all-options">
+						<?php foreach ( $shape_options as $shape => $label ) : ?>
+							<option value="<?php echo esc_attr( $shape ); ?>" <?php selected( $vector_symbol_shape ?: $default_shape, $shape ); ?>><?php echo esc_html( $label ); ?></option>
+						<?php endforeach; ?>
+					</select>
+				</div>
+
+				<div class="wpol-form-group vmap-vector-field-symbol_size vmap-vector-shape-only">
+					<label><?php esc_html_e( 'Symbol size (px)', 'venomaps' ); ?></label>
+					<input type="number" name="venomaps_vector_symbol_size" class="all-options" min="1" max="6" value="<?php echo esc_attr( $vector_symbol_size ?: $default_size ); ?>">
+				</div>
+
+				<div class="wpol-form-group vmap-vector-field-show_names vmap-vector-polygon-only">
+					<label>
+						<input type="checkbox" name="venomaps_vector_show_names" value="1" <?php checked( $vector_show_names ?: ( $default_names ? 1 : 0 ), 1 ); ?>>
+						<?php esc_html_e( 'Show names', 'venomaps' ); ?>
+					</label>
+				</div>
+
+				<div class="wpol-form-group vmap-vector-field-show_boundaries vmap-vector-polygon-only">
+					<label>
+						<input type="checkbox" name="venomaps_vector_show_boundaries" value="1" <?php checked( $vector_show_boundaries ?: ( $default_bounds ? 1 : 0 ), 1 ); ?>>
+						<?php esc_html_e( 'Show boundaries', 'venomaps' ); ?>
+					</label>
+				</div>
+
+</div>
+
+			</div>
+
 			<hr>
 
 			<div><strong><?php esc_html_e( 'Center', 'venomaps' ); ?></strong> ( <?php esc_html_e( 'Latitude', 'venomaps' ); ?> / <?php esc_html_e( 'Longitude', 'venomaps' ); ?> )</div>
@@ -550,6 +637,15 @@ class Venomaps_Edit {
 		update_post_meta( $post_id, 'venomaps_lat', $lat );
 		update_post_meta( $post_id, 'venomaps_lon', $lon );
 		update_post_meta( $post_id, 'venomaps_style', $style_input );
+
+		// Save vector basemap per-map settings.
+		update_post_meta( $post_id, 'venomaps_vector_pattern',        sanitize_key( isset( $_POST['venomaps_vector_pattern'] ) ? wp_unslash( $_POST['venomaps_vector_pattern'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_vector_land_color',     sanitize_hex_color( isset( $_POST['venomaps_vector_land_color'] ) ? wp_unslash( $_POST['venomaps_vector_land_color'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_vector_background_color', sanitize_hex_color( isset( $_POST['venomaps_vector_background_color'] ) ? wp_unslash( $_POST['venomaps_vector_background_color'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_vector_symbol_shape',   sanitize_key( isset( $_POST['venomaps_vector_symbol_shape'] ) ? wp_unslash( $_POST['venomaps_vector_symbol_shape'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_vector_symbol_size',    absint( isset( $_POST['venomaps_vector_symbol_size'] ) ? wp_unslash( $_POST['venomaps_vector_symbol_size'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_vector_show_names',     absint( isset( $_POST['venomaps_vector_show_names'] ) ? wp_unslash( $_POST['venomaps_vector_show_names'] ) : 0 ) );
+		update_post_meta( $post_id, 'venomaps_vector_show_boundaries',absint( isset( $_POST['venomaps_vector_show_boundaries'] ) ? wp_unslash( $_POST['venomaps_vector_show_boundaries'] ) : 1 ) );
 
 		// Recuperiamo schema e default dal plugin.
 		$schema   = $this->plugin->get_field_schema();

@@ -50734,13 +50734,39 @@
   	let preview_map, preview_getview, preview_getsource;
   	let previewMarkersLayer;
   	let previewRouteLayer;
+  	let previewVectorSource;
+  	let previewVectorLayer;
   	let routeClickListenerKey;
   	let markerTemplate;
+  	/**
+  	 * Rimuove la mappa preview esistente dal target DOM prima di crearne una nuova.
+  	 * OpenLayers non gestisce due mappe sullo stesso elemento.
+  	 */
+  	function disposePreviewMap() {
+  	    const maplat = document.querySelector('input[name="venomaps_lat"]');
+  	    const maplon = document.querySelector('input[name="venomaps_lon"]');
+  	    if (maplat && typeof updateCenter === 'function') maplat.removeEventListener('change', updateCenter);
+  	    if (maplon && typeof updateCenter === 'function') maplon.removeEventListener('change', updateCenter);
 
+  	    if (preview_map) {
+  	        try {
+  	            preview_map.setTarget(null);
+  	        } catch (e) {
+  	            // ignore
+  	        }
+  	        preview_map = null;
+  	    }
+  	    preview_getsource = null;
+  	    previewVectorSource = null;
+  	    previewVectorLayer = null;
+  	    previewRouteLayer = null;
+  	    previewMarkersLayer = null;
+  	}
   	const referrerPolicy = document.referrerPolicy || 'strict-origin-when-cross-origin';
   	let sourcesettings = { referrerPolicy };
   	let rowdata = {};
   	const colorPaletteInstances = new WeakMap();
+  	const colorPickerInstances = new WeakMap();
   	const INFOBOX_EDITOR_ID = 'vmap-marker-infobox';
   	let infoboxEditorInitialized = false;
   	let infoboxSyncLocked = false;
@@ -50752,6 +50778,7 @@
   		loadGeolocator();
   		loadPreviewMap();
   		initSettingsPage();
+  		initVectorSettingsUI();
   		initRoutesUI();
   		drawSavedRoutesOnLoad();
   		syncPreviewMarkers();
@@ -50820,35 +50847,122 @@
   		const styleSelector = document.querySelector('select[name="venomaps_style"]');
   		if (!styleSelector) return;
 
-  		let defaultstyle = getStyleData(styleSelector.value);
+  		let currentPreviewIsVector = false;
+
+  		const defaultStyle = getStyleData(styleSelector.value);
+
+  		if (defaultStyle && defaultStyle.is_vector) {
+  			const styleFromInputs = getVectorStyleFromInputs();
+  			Object.assign(defaultStyle, styleFromInputs);
+  		}
+
   		styleSelector.addEventListener('change', function(){
-  			const seturl = getStyleData(this.value);
-  			if (seturl) preview_getsource.setUrl(seturl);
+  			const style = getStyleData(this.value);
+  			const maplat = document.querySelector('input[name="venomaps_lat"]');
+  			const maplon = document.querySelector('input[name="venomaps_lon"]');
+
+  			const isVector = !!( style && style.is_vector );
+
+  			// Cambio tipo: raster <-> vector
+  			if (isVector !== currentPreviewIsVector) {
+  				disposePreviewMap();
+
+  				if (isVector) {
+  					const styleFromInputs = getVectorStyleFromInputs();
+  					// Unisce i colori/misure dal DOM preservando il pattern_url del nuovo stile
+  					const merged = Object.assign({}, styleFromInputs, style);
+  					initPreviewVectorLayer(merged, maplat, maplon);
+  				} else {
+  					initPreviewRasterLayer(style, maplat, maplon);
+  				}
+  				currentPreviewIsVector = isVector;
+  				return;
+  			}
+
+  			// Stesso tipo: aggiorna lo stile e scarica il nuovo pattern se presente
+  			if (isVector) {
+  				const styleFromInputs = getVectorStyleFromInputs();
+  				const merged = Object.assign({}, styleFromInputs, style);
+  				updateVectorStyle(merged);
+  				currentPreviewIsVector = true;
+  				return;
+  			} else if (style && style.url && preview_getsource) {
+  				preview_getsource.setUrl(style.url);
+  			}
   		});
 
   		const maplat = document.querySelector('input[name="venomaps_lat"]');
   		const maplon = document.querySelector('input[name="venomaps_lon"]');
-  		sourcesettings.url = defaultstyle;
+
+  		if (defaultStyle && defaultStyle.is_vector) {
+  			initPreviewVectorLayer(defaultStyle, maplat, maplon);
+  			currentPreviewIsVector = true;
+  		} else {
+  			initPreviewRasterLayer(defaultStyle, maplat, maplon);
+  			currentPreviewIsVector = false;
+  		}
+  	}
+
+  	/**
+  	 * Legge i valori vettoriali salvati nei campi input del DOM (post meta),
+  	 * sovrascrivendo i default dello stile.
+  	 */
+  	function getVectorStyleFromInputs(){
+  		const inputs = {};
+  		const landColor   = document.querySelector('[name="venomaps_vector_land_color"]');
+  		const bgColor     = document.querySelector('[name="venomaps_vector_background_color"]');
+  		const symbolShape = document.querySelector('[name="venomaps_vector_symbol_shape"]');
+  		const symbolSize  = document.querySelector('[name="venomaps_vector_symbol_size"]');
+  		const showNames   = document.querySelector('[name="venomaps_vector_show_names"]');
+  		const showBounds  = document.querySelector('[name="venomaps_vector_show_boundaries"]');
+  		const styleSelect = document.querySelector('select[name="venomaps_style"]');
+
+  		if (landColor && landColor.value)           inputs.symbol_color     = landColor.value;
+  		if (bgColor && bgColor.value)               inputs.background_color = bgColor.value;
+  		if (symbolShape && symbolShape.value)       inputs.symbol_shape     = symbolShape.value;
+  		if (symbolSize && symbolSize.value !== '')  inputs.symbol_size      = parseInt(symbolSize.value, 10) || 2;
+  		if (showNames)                              inputs.show_names       = showNames.checked;
+  		if (showBounds)                             inputs.show_boundaries  = showBounds.checked;
+
+  		// Recupera il pattern_url direttamente dalla configurazione dello stile attivo
+  		if (styleSelect && typeof getStyleData === 'function') {
+  			const currentStyleData = getStyleData(styleSelect.value);
+  			if (currentStyleData && currentStyleData.pattern_url) {
+  				inputs.pattern_url = currentStyleData.pattern_url;
+  			}
+  		}
+
+  		return inputs;
+  	}
+
+  	/**
+  	 * Inizializza l'anteprima admin con un layer raster (OSM/custom tiles).
+  	 */
+  	function initPreviewRasterLayer(style, maplat, maplon){
+  		disposePreviewMap();
+  		sourcesettings.url = style && style.url ? style.url : '';
   		preview_getsource = new OSM(sourcesettings);
   		const baselayer = new TileLayer({ source: preview_getsource });
+  		const center = fromLonLat([ Number(maplon.value), Number(maplat.value) ]);
+  		const zoom = 2;
   		preview_getview = new View({
-  			center: fromLonLat([ Number(maplon.value), Number(maplat.value) ]),
-  			zoom: 4
+  			center: center,
+  			zoom: zoom
   		});
   		preview_map = new Map$1({
   			target: 'preview-admin-map',
   			view: preview_getview,
   			layers: [ baselayer ],
-  			interactions: defaults({mouseWheelZoom:false})
+  			interactions: defaults({ mouseWheelZoom: false })
   		});
   		preview_map.on('moveend', function () {
   			const center = preview_getview.getCenter();
   			const lonlat = toLonLat(center);
-  			maplat.value = lonlat[1];
-  			maplon.value = lonlat[0];
+  			if (maplat) maplat.value = lonlat[1];
+  			if (maplon) maplon.value = lonlat[0];
   		});
-  		maplat.addEventListener('change', updateCenter);
-  		maplon.addEventListener('change', updateCenter);
+  		if (maplat) maplat.addEventListener('change', updateCenter);
+  		if (maplon) maplon.addEventListener('change', updateCenter);
 
   		const routeSource = new VectorSource();
   		previewRouteLayer = new VectorLayer({ source: routeSource, zIndex: 10 });
@@ -50858,118 +50972,437 @@
   		
   		preview_map.addLayer(previewRouteLayer);
   		preview_map.addLayer(previewMarkersLayer);
+
+  		syncPreviewMarkers();
+  		drawSavedRoutesOnLoad();
+  	}
+
+  	// =========================================================================
+  	// HELPER STILI VETTORIALI E CONDIVISIONE GLOBALE
+  	// =========================================================================
+
+  	function getPreviewSymbol(shape, size, color) {
+  		const radius = Math.max(parseInt(size, 10) || 1, 1);
+  		const fill   = new Fill({ color: color });
+
+  		switch (shape) {
+  			case 'circle':
+  				return new CircleStyle({ radius, fill });
+  			case 'square':
+  				return new RegularShape({
+  					points: 4,
+  					radius: radius * 1.1,
+  					angle: Math.PI / 4,
+  					fill,
+  				});
+  			case 'triangle':
+  				return new RegularShape({
+  					points: 3,
+  					radius: radius * 1.2,
+  					angle: Math.PI / 2,
+  					fill,
+  				});
+  			case 'diamond':
+  				return new RegularShape({
+  					points: 4,
+  					radius: radius * 1.1,
+  					angle: 0,
+  					fill,
+  				});
+  			case 'hexagon':
+  				return new RegularShape({
+  					points: 6,
+  					radius,
+  					angle: Math.PI / 6,
+  					fill,
+  				});
+  			case 'cross':
+  				return new RegularShape({
+  					points: 4,
+  					radius,
+  					radius2: radius * 0.4,
+  					angle: Math.PI / 4,
+  					fill,
+  				});
+  			default:
+  				return new CircleStyle({ radius, fill });
+  		}
+  	}
+
+  	function getPreviewPolygonStyle(feature, fillColor, strokeColor, showNames, showBoundaries) {
+  		const styleObj = {
+  			fill: new Fill({ color: fillColor }),
+  		};
+  		if (showBoundaries) {
+  			styleObj.stroke = new Stroke({ color: strokeColor, width: 1.5 });
+  		}
+  		if (showNames) {
+  			styleObj.text = new Text({
+  				text: feature.get('name') || '',
+  				fill: new Fill({ color: '#ffffff' }),
+  				font: 'bold 12px sans-serif',
+  				stroke: new Stroke({ color: 'rgba(0, 0, 0, 0.7)', width: 3 }),
+  				offsetY: -10,
+  			});
+  		}
+  		return new Style(styleObj);
+  	}
+
+  	function createVectorStyleFunction(styleObj) {
+  		const zoomStyleCache = {};
+  		return function(feature, resolution) {
+  			const geomType = feature.getGeometry().getType();
+
+  			if (geomType === 'Polygon' || geomType === 'MultiPolygon') {
+  				return getPreviewPolygonStyle(
+  					feature,
+  					styleObj.symbol_color || styleObj.default_color || '#38bdf8',
+  					styleObj.background_color || styleObj.default_bg || '#0f172a',
+  					styleObj.show_names,
+  					styleObj.show_boundaries
+  				);
+  			}
+
+  			const view = preview_map ? preview_map.getView() : preview_getview;
+  			const currentZoom = Math.round(
+  				view && view.getZoomForResolution ? view.getZoomForResolution(resolution) : (view ? view.getZoom() : 2)
+  			);
+
+  			if (!zoomStyleCache[currentZoom]) {
+  				const baseZoom   = 2;
+  				const zoomFactor = 2; // Crescita geometrica proporzionale
+  				const baseRadius = parseInt(styleObj.symbol_size, 10) || 1;
+
+  				const delta = Math.max(0, currentZoom - baseZoom);
+  				const dynamicSize = Math.round(baseRadius * Math.pow(zoomFactor, delta));
+
+  				zoomStyleCache[currentZoom] = new Style({
+  					image: getPreviewSymbol(
+  						styleObj.symbol_shape || styleObj.default_shape || 'circle',
+  						dynamicSize,
+  						styleObj.symbol_color || styleObj.default_color || '#38bdf8'
+  					),
+  				});
+  			}
+
+  			return zoomStyleCache[currentZoom];
+  		};
+  	}
+
+  	/**
+  	 * Funzione locale per aggiornare lo stile vettoriale
+  	 */
+  	function updateVectorStyle(styleObj) {
+  		if (!previewVectorLayer || !preview_map) return;
+
+  		const currentInputs = getVectorStyleFromInputs();
+  		const mergedStyle = Object.assign({}, currentInputs, styleObj);
+
+  		const container = document.getElementById('preview-admin-map');
+  		if (container) {
+  			container.style.backgroundColor = mergedStyle.background_color || '#0f172a';
+  		}
+
+  		previewVectorLayer.setStyle(createVectorStyleFunction(mergedStyle));
+  		previewVectorLayer.changed();
+
+  		// Scarica il GeoJSON SOLO se l'URL del pattern è effettivamente cambiato
+  		if (mergedStyle.pattern_url && previewVectorSource) {
+  			const currentLoadedUrl = previewVectorSource.get('current_pattern_url');
+  			if (currentLoadedUrl !== mergedStyle.pattern_url) {
+  				previewVectorSource.set('current_pattern_url', mergedStyle.pattern_url);
+
+  				fetch(mergedStyle.pattern_url)
+  					.then(res => {
+  						if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+  						return res.json();
+  					})
+  					.then(geojsonData => {
+  						const features = new GeoJSON().readFeatures(geojsonData, {
+  							dataProjection: 'EPSG:4326',
+  							featureProjection: 'EPSG:3857'
+  						});
+  						previewVectorSource.clear();
+  						previewVectorSource.addFeatures(features);
+  					})
+  					.catch(err => console.error('[VenoMaps Admin] vector pattern update error:', err));
+  			}
+  		}
+  	}
+
+  	/**
+  	 * Inizializza l'anteprima admin con un layer vettoriale GeoJSON.
+  	 */
+  	function initPreviewVectorLayer(style, maplat, maplon){
+  		disposePreviewMap();
+  		const container = document.getElementById('preview-admin-map');
+  		if (container) {
+  			container.style.backgroundColor = style.background_color || '#0f172a';
+  		}
+
+  		const patternUrl = style.pattern_url || '';
+
+  		previewVectorSource = new VectorSource({
+  			format: new GeoJSON(),
+  		});
+
+  		previewVectorLayer = new VectorLayer({
+  			source: previewVectorSource,
+  			style: createVectorStyleFunction(style),
+  			renderMode: 'image',
+  			zIndex: 0,
+  		});
+
+  		preview_getview = new View({
+  			center: fromLonLat([ Number(maplon.value), Number(maplat.value) ]),
+  			zoom: 2
+  		});
+
+  		preview_map = new Map$1({
+  			target: 'preview-admin-map',
+  			view: preview_getview,
+  			layers: [ previewVectorLayer ],
+  			interactions: defaults({ mouseWheelZoom: false })
+  		});
+
+  		if (patternUrl) {
+  			previewVectorSource.set('current_pattern_url', patternUrl);
+  			fetch(patternUrl)
+  				.then(response => response.json())
+  				.then(geojsonData => {
+  					const features = new GeoJSON().readFeatures(geojsonData, {
+  						dataProjection: 'EPSG:4326',
+  						featureProjection: 'EPSG:3857',
+  					});
+  					previewVectorSource.addFeatures(features);
+
+  					const extent = previewVectorSource.getExtent();
+  					const defaultLat = '40.712776';
+  					const defaultLon = '-74.005974';
+  					const centerIsDefault = ( maplat && maplat.value === defaultLat && maplon && maplon.value === defaultLon );
+  					if ( centerIsDefault && extent && extent[0] < Infinity ) {
+  						preview_map.getView().fit( extent, { padding: [ 40, 40, 40, 40 ], maxZoom: 10 } );
+  					} else {
+  						preview_map.getView().setCenter( fromLonLat([ Number(maplon.value), Number(maplat.value) ]) );
+  					}
+  				})
+  				.catch(err => console.error('[VenoMaps Admin] vector load error:', err));
+  		}
+
+  		preview_map.on('moveend', function () {
+  			const center = preview_getview.getCenter();
+  			const lonlat = toLonLat(center);
+  			if (maplat) maplat.value = lonlat[1];
+  			if (maplon) maplon.value = lonlat[0];
+  		});
+
+  		if (maplat) maplat.addEventListener('change', updateCenter);
+  		if (maplon) maplon.addEventListener('change', updateCenter);
+
+  		const routeSource = new VectorSource();
+  		previewRouteLayer = new VectorLayer({ source: routeSource, zIndex: 10 });
+  		
+  		const markersSource = new VectorSource();
+  		previewMarkersLayer = new VectorLayer({ source: markersSource, zIndex: 11 });
+  		
+  		preview_map.addLayer(previewRouteLayer);
+  		preview_map.addLayer(previewMarkersLayer);
+
+  		syncPreviewMarkers();
+  		drawSavedRoutesOnLoad();
+  	}
+
+  	// =========================================================================
+  	// GESTIONE UI DEI CAMPI VETTORIALI (Ex script inline PHP)
+  	// =========================================================================
+  	function initVectorSettingsUI() {
+  		const styleSelect = document.querySelector('select[name="venomaps_style"]');
+  		if (!styleSelect) return;
+
+  		// Il pannello contenitore principale delle opzioni vettoriali
+  		const vectorPanel = document.getElementById('vmap-vector-settings') || document.querySelector('.vmap-vector-settings');
+
+  		const shapeFields = document.querySelectorAll('.vmap-vector-shape-only');
+  		const polyFields  = document.querySelectorAll('.vmap-vector-polygon-only');
+  		const vecInputs   = document.querySelectorAll(
+  			'[name="venomaps_vector_land_color"], ' +
+  			'[name="venomaps_vector_background_color"], ' +
+  			'[name="venomaps_vector_symbol_shape"], ' +
+  			'[name="venomaps_vector_symbol_size"], ' +
+  			'[name="venomaps_vector_show_names"], ' +
+  			'[name="venomaps_vector_show_boundaries"]'
+  		);
+
+  		function toggleFields(){
+  			const key = styleSelect.value || '';
+  			const styleData = typeof getStyleData === 'function' ? getStyleData(key) : null;
+  			
+  			// 1. Controlla se lo stile selezionato è vettoriale
+  			const isVector = !!(styleData && styleData.is_vector);
+
+  			// 2. MOSTRA O NASCONDE IL PANNELLO PRINCIPALE
+  			if (vectorPanel) {
+  				vectorPanel.style.display = isVector ? 'block' : 'none';
+  			}
+
+  			// Se è raster (es. OpenStreetMap), fermati qui
+  			if (!isVector) return;
+
+  			// 3. Se è vettoriale, distingue tra Poligoni (World Countries) e Punti (World Dots)
+  			const isPoly = !!(styleData && styleData.is_polygon) || key.indexOf('world-countries') !== -1;
+
+  			shapeFields.forEach(el => { el.style.display = isPoly ? 'none' : 'block'; });
+  			polyFields.forEach(el => { el.style.display = isPoly ? 'block' : 'none'; });
+  		}
+
+  		function triggerVectorUpdate(){
+  			updateVectorStyle(getVectorStyleFromInputs());
+  		}
+
+  		styleSelect.addEventListener('change', function(){
+  			toggleFields();
+  		});
+
+  		vecInputs.forEach(inp => {
+  			inp.addEventListener('change', triggerVectorUpdate);
+  			inp.addEventListener('input', triggerVectorUpdate);
+  		});
+
+  		// Inizializza subito lo stato visivo al caricamento della pagina
+  		toggleFields();
+
+  		// --- Color picker WordPress (Dropdown: swatch che apre il mini pannello palette al click) ---
+  		// Montato una sola volta, non ad ogni attivazione del pannello vettoriale.
+  		const vectorColorFields = [
+  			{ field: 'venomaps_vector_land_color',     defaultColor: '#38bdf8' },
+  			{ field: 'venomaps_vector_background_color', defaultColor: '#0f172a' }
+  		];
+
+  		vectorColorFields.forEach(({ field, defaultColor }) => {
+  			const container = document.querySelector(`.vmap-color-picker[data-field="${field}"]`);
+  			const hidden    = document.querySelector(`input[name="${field}"]`);
+  			if (!container || !hidden) return;
+
+  			const savedValue = normalizeHexColor(hidden.value || '', defaultColor);
+
+  			mountColorDropdown(container, {
+  				value: savedValue,
+  				onChange: (color) => {
+  					hidden.value = color;
+  					triggerVectorUpdate();
+  				}
+  			});
+  		});
   	}
 
   	function syncPreviewMarkers() {
+  	    if (!previewMarkersLayer) return;
 
-  		if (!previewMarkersLayer) {
-  			return;
-  		}
-  		const source = previewMarkersLayer.getSource();
-  		source.clear();
-  		const allMarkerRows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
+  	    const source = previewMarkersLayer.getSource();
+  	    source.clear();
 
-  		if (allMarkerRows.length === 0) {
-  			return;
-  		}
-  		allMarkerRows.forEach((row, index) => {
-  			const markerKey = row.dataset.markerKey;
-  			const dataTextarea = row.querySelector('.vmap-modal-set-data');
-  			const rawData = dataTextarea ? dataTextarea.value : null;
+  	    const allMarkerRows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
+  	    if (allMarkerRows.length === 0) return;
 
-  			if (!rawData || rawData.trim() === '') {
-  				return; // Salta questa iterazione
-  			}
+  	    allMarkerRows.forEach((row, index) => {
+  	        const markerKey = row.dataset.markerKey;
+  	        const dataTextarea = row.querySelector('.vmap-modal-set-data');
+  	        const rawData = dataTextarea ? dataTextarea.value : null;
 
-  			let data;
-  			try {
-  				data = JSON.parse(rawData);
-  			} catch (e) {
-  				console.error(`Riga #${index}: ERRORE nel parsing del JSON.`, e);
-  				return; // Salta questa iterazione
-  			}
+  	        if (!rawData || rawData.trim() === '') return;
 
-  			if (data && data.lon && data.lat && data.lon.toString().trim() !== '' && data.lat.toString().trim() !== '') {
-  				
-  				const coordinates = fromLonLat([parseFloat(data.lon), parseFloat(data.lat)]);
-  				const feature = new Feature({ geometry: new Point(coordinates) });
-  				
-  				const style = new Style({
-  					image: new CircleStyle({
-  						radius: 10,
-  						fill: new Fill({ color: 'rgba(255, 100, 50, 0.8)' }),
-  						stroke: new Stroke({ color: '#fff', width: 2 })
-  					}),
-  					text: new Text({
-  						text: (parseInt(markerKey, 10) + 1).toString(),
-  						fill: new Fill({ color: '#fff' }),
-  						font: 'bold 12px sans-serif'
-  					})
-  				});
-  				feature.setStyle(style);
-  				
-  				source.addFeature(feature);
-  			} else {
-  				console.warn(`Riga #${index}: Coordinate mancanti o non valide nei dati parsati.`);
-  			}
-  		});
+  	        let data;
+  	        try {
+  	            data = JSON.parse(rawData);
+  	        } catch (e) {
+  	            console.error(`Riga #${index}: ERRORE nel parsing JSON.`, e);
+  	            return;
+  	        }
 
+  	        if (data && data.lon != null && data.lat != null) {
+  	            const cleanLon = parseFloat(data.lon.toString().replace(',', '.'));
+  	            const cleanLat = parseFloat(data.lat.toString().replace(',', '.'));
+
+  	            if (isNaN(cleanLon) || isNaN(cleanLat)) return;
+
+  	            const coordinates = fromLonLat([cleanLon, cleanLat]);
+  	            const feature = new Feature({ geometry: new Point(coordinates) });
+
+  	            const labelNumber = !isNaN(parseInt(markerKey, 10)) ? (parseInt(markerKey, 10) + 1) : (index + 1);
+
+  	            const style = new Style({
+  	                image: new CircleStyle({
+  	                    radius: 10,
+  	                    fill: new Fill({ color: 'rgba(255, 100, 50, 0.8)' }),
+  	                    stroke: new Stroke({ color: '#fff', width: 2 })
+  	                }),
+  	                text: new Text({
+  	                    text: labelNumber.toString(),
+  	                    fill: new Fill({ color: '#fff' }),
+  	                    font: 'bold 12px sans-serif'
+  	                })
+  	            });
+  	            feature.setStyle(style);
+  	            source.addFeature(feature);
+  	        }
+  	    });
   	}
 
   	function drawSavedRoutesOnLoad() {
-  		setTimeout(() => {
+  		if (!previewRouteLayer || !preview_map) {
+  			return;
+  		}
 
-  			if (!previewRouteLayer) {
-  				return;
-  			}
+  		if (routeClickListenerKey) {
+  			unByKey(routeClickListenerKey);
+  			routeClickListenerKey = null;
+  		}
+
+  		const routeSource = previewRouteLayer.getSource();
+  		routeSource.clear();
+
+  		const allRouteRows = document.querySelectorAll('#vmap-routes-container .vmap-routes-list .vmap-route-row');
+  		if (allRouteRows.length === 0) {
+  			return;
+  		}
+
+  		const format = new GeoJSON({
+  			dataProjection: 'EPSG:4326',
+  			featureProjection: 'EPSG:3857'
+  		});
+  		const routeColors = ['#0073aa', '#d9534f', '#5cb85c', '#f0ad4e'];
+  		let featuresExist = false;
+
+  		allRouteRows.forEach((row, index) => {
+  			const geometryInput = row.querySelector('.vmap-route-geometry');
   			
-  			const allRouteRows = document.querySelectorAll('#vmap-routes-container .vmap-route-row');
-  			
-  			const routeSource = previewRouteLayer.getSource();
-  			routeSource.clear();
-
-  			const format = new GeoJSON({
-  				dataProjection: 'EPSG:4326',
-  				featureProjection: 'EPSG:3857'
-  			});
-  			const routeColors = ['#0073aa', '#d9534f', '#5cb85c', '#f0ad4e'];
-  			let featuresExist = false;
-
-  			allRouteRows.forEach((row, index) => {
-  				const geometryInput = row.querySelector('.vmap-route-geometry');
-  				
-  				if (geometryInput && geometryInput.value && geometryInput.value.trim() !== '') {
-  					try {
-  						const feature = format.readFeature(geometryInput.value);
-  						if (feature.getGeometry().getCoordinates().length > 0) {
-  							const style = new Style({
-  								stroke: new Stroke({
-  									color: routeColors[index % routeColors.length],
-  									width: 5,
-  									lineCap: 'round', lineJoin: 'round'
-  								})
-  							});
-  							feature.setStyle(style);
-  							routeSource.addFeature(feature);
-  							featuresExist = true;
-  						}
-  					} catch (e) {
-  						console.error(`Riga #${index}: ERRORE nel parsare la geometria salvata.`, e);
+  			if (geometryInput && geometryInput.value && geometryInput.value.trim() !== '') {
+  				try {
+  					const feature = format.readFeature(geometryInput.value);
+  					if (feature.getGeometry() && feature.getGeometry().getCoordinates().length > 0) {
+  						const style = new Style({
+  							stroke: new Stroke({
+  								color: routeColors[index % routeColors.length],
+  								width: 5,
+  								lineCap: 'round', lineJoin: 'round'
+  							})
+  						});
+  						feature.setStyle(style);
+  						routeSource.addFeature(feature);
+  						featuresExist = true;
   					}
-  				} else {
-  					console.warn(`Riga #${index}: Nessuna geometria salvata trovata.`);
+  				} catch (e) {
+  					console.error(`Riga #${index}: ERRORE nel parsare la geometria salvata.`, e);
   				}
-  			});
-  			
-  			const finalFeatureCount = routeSource.getFeatures().length;
-
-  			if (featuresExist && finalFeatureCount > 0) {
-  				const extent = routeSource.getExtent();
-  				preview_map.getView().fit(extent, { padding: [40, 40, 40, 40], duration: 500, maxZoom: 16 });
-  			} else {
-  				console.warn("Nessuna feature valida da mostrare, lo zoom non viene eseguito.");
   			}
-  		}, 500);
+  		});
+
+  		if (featuresExist && routeSource.getFeatures().length > 0) {
+  			const extent = routeSource.getExtent();
+  			if (extent && extent[0] < Infinity) {
+  				preview_map.getView().fit(extent, { padding: [40, 40, 40, 40], duration: 300, maxZoom: 16 });
+  			}
+  		}
   	}
 
   	function reIndexMarkers() {
@@ -51017,33 +51450,31 @@
   			});
   		});
 
-  		// FUNZIONE UNICA PER GESTIRE OGNI CAMBIAMENTO
   		function handleInputChange() {
   			const set_data = row.querySelector(".vmap-modal-set-data");
+  			if (!set_data) return;
+
   			let currentData;
   			try {
   				currentData = set_data.value ? JSON.parse(set_data.value) : {};
   			} catch (e) {
-  				currentData = {}; // Inizia da un oggetto vuoto se il JSON non è valido
+  				currentData = {};
   			}
 
-  			// Aggiorna l'oggetto dati con i valori correnti degli input
-  			currentData.title = set_title.value;
-  			currentData.lat = set_lat.value;
-  			currentData.lon = set_lon.value;
+  			// Accesso sicuro e normalizzazione coordinate (punto decimale)
+  			if (set_title) currentData.title = set_title.value;
+  			if (set_lat)   currentData.lat   = set_lat.value.toString().replace(',', '.').trim();
+  			if (set_lon)   currentData.lon   = set_lon.value.toString().replace(',', '.').trim();
   			
-  			// Risalva la stringa JSON nel textarea
   			set_data.value = JSON.stringify(currentData);
 
-  			// Aggiorna l'interfaccia
-  			updateAllRouteSelects(); // Necessario per aggiornare il titolo nei select
-  			syncPreviewMarkers();   // Ridisegna TUTTI i marker sulla mappa
+  			updateAllRouteSelects();
+  			syncPreviewMarkers();
   		}
 
-  		// Applica lo stesso handler a tutti gli input
-  		if(set_title) set_title.addEventListener('input', handleInputChange);
-  		if(set_lat) set_lat.addEventListener("input", handleInputChange);
-  		if(set_lon) set_lon.addEventListener("input", handleInputChange);
+  		if (set_title) set_title.addEventListener('input', handleInputChange);
+  		if (set_lat)   set_lat.addEventListener('input', handleInputChange);
+  		if (set_lon)   set_lon.addEventListener('input', handleInputChange);
   	}
 
   	function updateAllRouteSelects() {
@@ -51098,8 +51529,8 @@
 
   		container.addEventListener('click', async function(e) {
   			const previewBtn = e.target.closest('.vmap-preview-route');
-  			const deleteBtn = e.target.closest('.vmap-del-route');
-  			const addBtn = e.target.closest('#vmap-add-route');
+  			const deleteBtn  = e.target.closest('.vmap-del-route');
+  			const addBtn     = e.target.closest('#vmap-add-route');
 
   			if (previewBtn) {
   				e.preventDefault();
@@ -51123,9 +51554,15 @@
   				allMarkerRows.forEach(row => {
   					const key = row.dataset.markerKey;
   					try {
-  						const data = JSON.parse(row.querySelector('.vmap-modal-set-data').value);
-  						if (data && data.lon && data.lat) {
-  							markerDataMap[key] = { lon: data.lon, lat: data.lat };
+  						const dataTextarea = row.querySelector('.vmap-modal-set-data');
+  						const data = dataTextarea ? JSON.parse(dataTextarea.value) : null;
+  						if (data && data.lon != null && data.lat != null) {
+  							// Normalizzazione virgola -> punto per OSRM
+  							const cleanLon = data.lon.toString().replace(',', '.').trim();
+  							const cleanLat = data.lat.toString().replace(',', '.').trim();
+  							if (cleanLon !== '' && cleanLat !== '') {
+  								markerDataMap[key] = { lon: cleanLon, lat: cleanLat };
+  							}
   						}
   					} catch (e) {}
   				});
@@ -51133,18 +51570,18 @@
   				const orderedCoords = selectedMarkerIndexes
   					.map(index => {
   						const marker = markerDataMap[index];
-  						if (marker) return `${marker.lon},${marker.lat}`;
-  						return null;
+  						return marker ? `${marker.lon},${marker.lat}` : null;
   					})
   					.filter(coord => coord !== null);
 
-  				const coordsString = orderedCoords.join(';');
   				if (orderedCoords.length < 2) {
   					alert('The selected stops do not have valid coordinates. Please check each selected marker.');
   					previewBtn.disabled = false;
   					previewBtn.textContent = 'Preview';
   					return;
   				}
+
+  				const coordsString = orderedCoords.join(';');
 
   				const bodyParams = new URLSearchParams();
   				bodyParams.append("action", "vmap_fetch_osrm_routes");
@@ -51161,7 +51598,7 @@
   					if (result.success) {
   						drawRoutePreviews(result.data, routeRow);
   					} else {
-  						alert('Error fetching route: ' + result.data);
+  						alert('Error fetching route: ' + (result.data || 'Unknown error'));
   					}
   				} catch (error) {
   					console.error('AJAX Error:', error);
@@ -51173,15 +51610,17 @@
   			}
 
   			if (deleteBtn) {
-  				deleteBtn.closest('.vmap-route-row').remove();
-  				// updateAllRouteSelects();
-  				// syncPreviewMarkers();
-  				drawSavedRoutesOnLoad(); 
+  				const rowToRemove = deleteBtn.closest('.vmap-route-row');
+  				if (rowToRemove) {
+  					rowToRemove.remove();
+  					drawSavedRoutesOnLoad(); 
+  				}
   			}
 
   			if (addBtn) {
   				const list = container.querySelector('.vmap-routes-list');
   				const template = container.querySelector('#vmap-route-template');
+  				if (!list || !template) return;
 
   				let nextIndex = 0;
   				const allRows = list.querySelectorAll('.vmap-route-row');
@@ -51191,33 +51630,34 @@
   				}
   				const newNum = nextIndex + 1;
 
-  				const newRow = template.querySelector('.vmap-route-row').cloneNode(true);
+  				const templateRow = template.querySelector('.vmap-route-row');
+  				if (!templateRow) return;
+
+  				const newRow = templateRow.cloneNode(true);
   				newRow.id = `vmap-route-row-${nextIndex}`;
   				newRow.dataset.index = nextIndex;
 
   				const strongEl = newRow.querySelector('strong');
-  				strongEl.textContent = strongEl.textContent.replace('#__NUM__', `#${newNum}`);
+  				if (strongEl) {
+  					strongEl.textContent = strongEl.textContent.replace('#__NUM__', `#${newNum}`);
+  				}
 
-  				// Aggiorna i nomi degli input
   				const geometryInput = newRow.querySelector('.vmap-route-geometry');
   				if (geometryInput) geometryInput.name = `venomaps_routes[${nextIndex}][geometry]`;
   				
-  				// Aggiorna il contenitore delle checkbox, svuotandolo e ripopolandolo
   				const stopsContainer = newRow.querySelector('.vmap-route-stops-select');
   				if (stopsContainer) {
-  					 stopsContainer.innerHTML = 'No markers available yet.'; // Messaggio temporaneo
+  					 stopsContainer.innerHTML = 'No markers available yet.';
   				}
 
   				list.appendChild(newRow);
-  				
-  				// Aggiorna tutti i contenitori per aggiungere le opzioni alla nuova riga
   				updateAllRouteSelects();
   			}
   		});
   	}
 
   	function drawRoutePreviews(routes, targetRow) {
-  		if (!previewRouteLayer) return;
+  		if (!previewRouteLayer || !preview_map) return;
   		const routeSource = previewRouteLayer.getSource();
   		routeSource.clear();
 
@@ -51225,51 +51665,67 @@
   			unByKey(routeClickListenerKey);
   			routeClickListenerKey = null;
   		}
+
+  		// Garanzia ID valido sulla riga per consentire il click listener
+  		if (!targetRow.id) {
+  			targetRow.id = `vmap-route-row-${targetRow.dataset.index || Date.now()}`;
+  		}
   		
   		const format = new GeoJSON({ dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
   		const primaryStyle = new Style({ stroke: new Stroke({ color: '#0073aa', width: 6, lineCap: 'round', lineJoin: 'round' }) });
   		const alternativeStyle = new Style({ stroke: new Stroke({ color: '#888', width: 4, lineCap: 'round', lineJoin: 'round' }) });
   		
-  		// 1. Disegna tutte le rotte e assegna loro lo stile alternativo di default
   		routes.forEach((route) => {
   			const feature = format.readFeature(route.geometry);
   			feature.set('full_route_data', route);
   			feature.set('is_preview', true);
   			feature.set('targetRowId', targetRow.id);
-  			feature.setStyle(alternativeStyle); // Iniziano tutte come alternative
+  			feature.setStyle(alternativeStyle);
   			routeSource.addFeature(feature);
   		});
 
-  		// 2. Determina quale feature deve essere quella "attiva" (primaria)
-  		const savedGeometryValue = targetRow.querySelector('.vmap-route-geometry').value;
-  		let activeFeature = routeSource.getFeatures()[0] || null; // Default alla prima se non troviamo altro
+  		const geomInput = targetRow.querySelector('.vmap-route-geometry');
+  		const savedGeometryValue = geomInput ? geomInput.value : '';
+  		let activeFeature = routeSource.getFeatures()[0] || null;
 
   		if (savedGeometryValue) {
   			try {
-  				// Confronta la geometria salvata con quelle nuove
   				const savedGeomString = JSON.stringify(JSON.parse(savedGeometryValue));
   				for (const feature of routeSource.getFeatures()) {
   					const featureGeomString = JSON.stringify(format.writeGeometryObject(feature.getGeometry()));
   					if (featureGeomString === savedGeomString) {
-  						activeFeature = feature; // Trovata! Questa è la nostra feature attiva
+  						activeFeature = feature;
   						break;
   					}
   				}
-  			} catch(e) { /* Ignora errori */ }
+  			} catch(e) {}
   		}
   		
-  		// 3. Applica lo stile primario alla feature attiva e salva i suoi dati
   		if (activeFeature) {
   			activeFeature.setStyle(primaryStyle);
-  			const activeGeometry = format.writeGeometryObject(activeFeature.getGeometry());
-  			targetRow.querySelector('.vmap-route-geometry').value = JSON.stringify(activeGeometry);
-  			targetRow.querySelector('.vmap-route-status').textContent = 'Route selected. Click an alternative to change.';
+  			if (geomInput) {
+  				const activeGeometry = format.writeGeometryObject(activeFeature.getGeometry());
+  				geomInput.value = JSON.stringify(activeGeometry);
+  			}
+  			const status = targetRow.querySelector('.vmap-route-status');
+  			if (status) status.textContent = 'Route selected. Click an alternative to change.';
   		}
 
-  		// 4. Zoom e listener
-  		const fullExtent = previewMarkersLayer.getSource().getExtent();
-  		extend$1(fullExtent, routeSource.getExtent());
-  		preview_map.getView().fit(fullExtent, { padding: [40, 40, 40, 40], duration: 500, maxZoom: 16 });
+  		// Adattamento vista senza crash se markersSource è vuoto
+  		const routeExtent = routeSource.getExtent();
+  		let fitExtent = routeExtent;
+
+  		if (previewMarkersLayer) {
+  			const markersExtent = previewMarkersLayer.getSource().getExtent();
+  			if (markersExtent && markersExtent[0] < Infinity) {
+  				fitExtent = [...markersExtent];
+  				extend$1(fitExtent, routeExtent);
+  			}
+  		}
+
+  		if (fitExtent && fitExtent[0] < Infinity) {
+  			preview_map.getView().fit(fitExtent, { padding: [40, 40, 40, 40], duration: 400, maxZoom: 16 });
+  		}
   		
   		routeClickListenerKey = preview_map.on('singleclick', function(e) {
   			const clickedFeature = preview_map.forEachFeatureAtPixel(e.pixel, function(f) {
@@ -51277,8 +51733,12 @@
   			});
 
   			if (clickedFeature) {
-  				const geometryJson = JSON.stringify(format.writeGeometryObject(clickedFeature.getGeometry()));
-  				document.getElementById(clickedFeature.get('targetRowId')).querySelector('.vmap-route-geometry').value = geometryJson;
+  				const targetEl = document.getElementById(clickedFeature.get('targetRowId'));
+  				if (targetEl) {
+  					const geometryJson = JSON.stringify(format.writeGeometryObject(clickedFeature.getGeometry()));
+  					const targetInput = targetEl.querySelector('.vmap-route-geometry');
+  					if (targetInput) targetInput.value = geometryJson;
+  				}
   				
   				routeSource.getFeatures().forEach(f => {
   					f.setStyle(f === clickedFeature ? primaryStyle : alternativeStyle);
@@ -51658,6 +52118,73 @@
   		return instance;
   	}
 
+  	function mountColorDropdown(container, options) {
+  		if (!container) return null;
+  		const settings = options || {};
+  		const onChange = typeof settings.onChange === 'function' ? settings.onChange : function() {};
+  		const fallbackColor = normalizeHexColor(settings.value, '#000000');
+  		const wpApi = window.wp;
+  		const element = wpApi && wpApi.element;
+  		const components = wpApi && wpApi.components;
+
+  		if (!element || !components || !components.Dropdown || !components.ColorPalette || !components.Button || typeof element.createRoot !== 'function' || typeof element.useState !== 'function') {
+  			const native = mountNativeColorInput(container, fallbackColor, onChange);
+  			colorPickerInstances.set(container, native);
+  			return native;
+  		}
+
+  		let setValueRef = null;
+  		const colors = getColorPaletteColors();
+  		const ColorDropdownField = function() {
+  			const [isOpen, setIsOpen] = element.useState(false);
+  			const [value, setValue] = element.useState(fallbackColor);
+  			setValueRef = setValue;
+
+  			return element.createElement(components.Dropdown, {
+  				className: 'vmap-color-dropdown',
+  				renderToggle: function({ isOpen: dropdownIsOpen, onToggle }) {
+  					return element.createElement(components.Button, {
+  						className: 'vmap-color-swatch-button',
+  						onClick: onToggle,
+  						'aria-expanded': dropdownIsOpen,
+  						style: {
+  							backgroundColor: value,
+  						},
+  					});
+  				},
+  				renderContent: function({ onClose }) {
+  					return element.createElement('div', { className: 'vmap-color-dropdown-content' },
+  						element.createElement(components.ColorPalette, {
+  							colors: colors,
+  							value: value,
+  							onChange: function(next) {
+  								const color = normalizeHexColor(next, value);
+  								if (!color) return;
+  								setValue(color);
+  								onChange(color);
+  								onClose();
+  							},
+  							clearable: false,
+  							disableCustomColors: false
+  						})
+  					);
+  				},
+  				isOpen: isOpen,
+  			});
+  		};
+
+  		const root = element.createRoot(container);
+  		root.render(element.createElement(ColorDropdownField));
+  		const instance = {
+  			setValue: function(next) {
+  				const color = normalizeHexColor(next, '');
+  				if (color && setValueRef) setValueRef(color);
+  			}
+  		};
+  		colorPickerInstances.set(container, instance);
+  		return instance;
+  	}
+
   	function setColorPaletteValue(container, value) {
   		const instance = container ? colorPaletteInstances.get(container) : null;
   		if (instance && typeof instance.setValue === 'function') {
@@ -51942,18 +52469,37 @@
   		});
   	}
 
-
   	function initSettingsPage() {
-  		const repeatablegroup = document.querySelector(".wpol-repeatable-group");
+  		// --- RIPETIBILE: Custom Maps e Vector Styles (ogni gruppo indipendente) ---
   		const callrepeatables = document.querySelectorAll(".wpol-call-repeat");
-  		if (repeatablegroup && callrepeatables.length) {
+  		if (callrepeatables.length) {
   			callrepeatables.forEach(callrepeatable => {
   				callrepeatable.addEventListener("click", function(){
+  					// Trova il fieldset .wpol-repeatable-group fratello del pulsante
+  					const btnGroup = this.closest('.wpol-form-group');
+  					let repeatablegroup = null;
+  					if (btnGroup) {
+  						repeatablegroup = btnGroup.previousElementSibling;
+  						if (!repeatablegroup || !repeatablegroup.classList.contains('wpol-repeatable-group')) {
+  							repeatablegroup = btnGroup.parentElement.querySelector('.wpol-repeatable-group');
+  						}
+  					}
+  					if (!repeatablegroup) return;
+
   					const lastItem = repeatablegroup.querySelector(".wpol-repeatable-item:last-child");
   					const lastitemnum = lastItem ? lastItem.dataset.number : -1;
   					const newnum = parseFloat(lastitemnum) + 1;
-  					const newItemHtml = `<div class="wpol-repeatable-item wpol-form-group vmap-flex vmap-flex-collapse" data-number="${newnum}"><input type="text" class="all-options" name="venomaps_settings[style][${newnum}][name]" value="map style ${newnum}"> <div class="vmap-flex-grow-1"><input type="url" class="large-text" name="venomaps_settings[style][${newnum}][url]" value="" placeholder="https://provider.ext/{z}/{x}/{y}.png?api_key=..."></div></div>`;
-  					repeatablegroup.insertAdjacentHTML('beforeend', newItemHtml);
+
+  					// Detect se è gruppo vector o custom
+  					const isVector = repeatablegroup.querySelector('input[name*="vector_style"]') !== null;
+
+  					if (isVector) {
+  						const newItemHtml = `<div class="wpol-repeatable-item wpol-form-group vmap-flex vmap-flex-collapse" data-number="${newnum}"><input type="text" class="all-options" name="venomaps_settings[vector_style][${newnum}][name]" value="vector style ${newnum}"> <div class="vmap-flex-grow-1 vmap-flex vmap-flex-collapse-md"><label style="margin-right:0.5em; font-size:0.85em;">Pattern</label><select name="venomaps_settings[vector_style][${newnum}][pattern]" class="all-options" style="max-width:160px;"><option value="world-dots-grid">World Dots Grid</option></select></div> <div class="vmap-flex-grow-1 vmap-flex vmap-flex-collapse-md"><label style="margin-right:0.5em; font-size:0.85em;">Forma</label><select name="venomaps_settings[vector_style][${newnum}][symbol_shape]" class="all-options" style="max-width:140px;"><option value="circle">Circle</option><option value="square">Square</option><option value="triangle">Triangle</option><option value="diamond">Diamond</option><option value="hexagon">Hexagon</option><option value="cross">Cross</option></select></div> <div class="vmap-flex-grow-1"><label style="margin-right:0.5em; font-size:0.85em; display:block; margin-bottom:4px;">Colore simbolo</label><input type="text" name="venomaps_settings[vector_style][${newnum}][symbol_color]" class="all-options" value="#38bdf8" placeholder="#38bdf8"></div> <div class="vmap-flex-grow-1"><label style="margin-right:0.5em; font-size:0.85em; display:block; margin-bottom:4px;">Dimensione (px)</label><input type="number" name="venomaps_settings[vector_style][${newnum}][symbol_size]" class="all-options" min="1" max="6" value="2"></div> <div class="vmap-flex-grow-1"><label style="margin-right:0.5em; font-size:0.85em; display:block; margin-bottom:4px;">Colore sfondo</label><input type="text" name="venomaps_settings[vector_style][${newnum}][background_color]" class="all-options" value="#0f172a" placeholder="#0f172a"></div></div>`;
+  						repeatablegroup.insertAdjacentHTML('beforeend', newItemHtml);
+  					} else {
+  						const newItemHtml = `<div class="wpol-repeatable-item wpol-form-group vmap-flex vmap-flex-collapse" data-number="${newnum}"><input type="text" class="all-options" name="venomaps_settings[style][${newnum}][name]" value="map style ${newnum}"> <div class="vmap-flex-grow-1"><input type="url" class="large-text" name="venomaps_settings[style][${newnum}][url]" value="" placeholder="https://provider.ext/{z}/{x}/{y}.png?api_key=..."></div></div>`;
+  						repeatablegroup.insertAdjacentHTML('beforeend', newItemHtml);
+  					}
   				});
   			});
   		}
@@ -52030,7 +52576,7 @@
   		const stylegroup = parts[0];
   		const stylemap = parts[1];
   		if (styles[stylegroup] && styles[stylegroup].maps[stylemap]) {
-  			return styles[stylegroup].maps[stylemap].url;
+  			return styles[stylegroup].maps[stylemap];
   		}
   		return false;
   	}

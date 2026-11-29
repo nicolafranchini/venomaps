@@ -440,9 +440,6 @@ textarea.vmap-form-control {
 .vmap-color-palette .components-color-palette__custom-color {
   margin-bottom: 0;
 }
-#vmap-modal .components-popover {
-  z-index: 100000;
-}
 
 .vmap-response-message{
 	border-left: 4px solid #456D95;
@@ -493,4 +490,19 @@ textarea.vmap-form-control {
 .vmap-marker-box-right .wp-editor-area,
 #vmap-marker-infobox {
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+}
+#vmap-vector-settings label{
+	display: inline-block;
+	margin-bottom: 4px;
+	margin-right: 4px;
+}
+.vmap-color-swatch-button{
+	width: 80px;
+	height: 40px;
+	borderRadius: 4;
+	border: 1px solid #94a3b8;
+	display: inline-block;
+	boxSizing: border-box;
+	padding: 0;
+	margin: 0;
 }

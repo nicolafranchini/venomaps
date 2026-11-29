@@ -3,7 +3,7 @@ import { patchFirefoxCanvas } from './canvas-compat.js';
 import { Map, View, Overlay, Feature } from 'ol';
 import { fromLonLat } from 'ol/proj';
 import { Point, LineString } from 'ol/geom';
-import { Style, Icon, Circle, Fill, Stroke, Text } from 'ol/style';
+import { Style, Icon, Circle, RegularShape, Fill, Stroke, Text } from 'ol/style';
 import { Vector as VectorSource, Cluster, OSM} from 'ol/source';
 import { asArray } from 'ol/color';
 import { Vector as VectorLayer, Tile } from 'ol/layer';
@@ -25,10 +25,180 @@ const VenoMaps = {
         const styleUrl = decodeURIComponent(infomap.style_url);
         const routeColors = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
 
+        // --- PARAMETRI BASEMAP VETTORIALE (GeoJSON) ---
+        const isVector             = !!( infomap.is_vector );
+        const vectorPattern        = infomap.vector_pattern   || '';
+        const vectorLandColor      = infomap.vector_land_color   || '#38bdf8';
+        const vectorBackgroundColor = infomap.vector_background_color || '#0f172a';
+        const vectorSymbolShape    = infomap.vector_symbol_shape   || 'circle';
+        const vectorSymbolSize     = parseInt( infomap.vector_symbol_size, 10 ) || 2;
+        const vectorShowNames      = !!( infomap.vector_show_names );
+        const vectorShowBoundaries = !!( infomap.vector_show_boundaries );
+        const vectorUrl            = infomap.vector_url            || '';
+        const vectorFitCenter      = infomap.vector_fit_center !== false;
+
         let map; 
         let routeInfoOverlay = null;
         let nextPanelZ = 10;
         let clusterUpdateScheduled = false;
+
+        /**
+         * Restituisce l'istanza corretta di ol/style/Image per un simbolo puntuale.
+         * @param {string} shape   circle | square | triangle | diamond | hexagon | cross
+         * @param {number} size    raggio in pixel
+         * @param {string} color   colore esadecimale
+         * @return {import('ol/style/Image').default}
+         */
+        const getPointSymbol = ( shape, size, color ) => {
+            const radius = Math.max( parseInt( size, 10 ) || 1, 1 );
+            const fill   = new Fill( { color: color } );
+
+            switch ( shape ) {
+                case 'circle':
+                    return new Circle( { radius, fill } );
+                case 'square':
+                    return new RegularShape( {
+                        points: 4,
+                        radius: radius * 1.1, // compenso visivo rispetto al cerchio
+                        angle: Math.PI / 4,
+                        fill,
+                    } );
+                case 'triangle':
+                    return new RegularShape( {
+                        points: 3,
+                        radius: radius * 1.2,
+                        angle: Math.PI / 2,
+                        fill,
+                    } );
+                case 'diamond':
+                    return new RegularShape( {
+                        points: 4,
+                        radius: radius * 1.1,
+                        angle: 0,
+                        fill,
+                    } );
+                case 'hexagon':
+                    return new RegularShape( {
+                        points: 6,
+                        radius,
+                        angle: Math.PI / 6,
+                        fill,
+                    } );
+                case 'cross':
+                    return new RegularShape( {
+                        points: 4,
+                        radius,
+                        radius2: radius * 0.4,
+                        angle: Math.PI / 4,
+                        fill,
+                    } );
+                default:
+                    return new Circle( { radius, fill } );
+            }
+        };
+
+        /**
+         * Restituisce lo stile ol/style/Style per geometrie poligonali (Polygon / MultiPolygon).
+         * @param {object} feature feature OpenLayers
+         * @param {string} fillColor colore esadecimale di riempimento
+         * @param {string} strokeColor colore esadecimale del bordo
+         * @param {boolean} showNames mostra i nomi degli stati/poligoni
+         * @param {boolean} showBoundaries mostra i confini (stroke)
+         * @return {import('ol/style/Style').default}
+         */
+        const getPolygonStyle = ( feature, fillColor, strokeColor, showNames, showBoundaries ) => {
+            const styleObj = {
+                fill: new Fill( { color: fillColor } ),
+            };
+            if ( showBoundaries ) {
+                styleObj.stroke = new Stroke( { color: strokeColor, width: 1.5 } );
+            }
+            if ( showNames ) {
+                styleObj.text = new Text( {
+                    text:    feature.get( 'name' ) || '',
+                    fill:    new Fill( { color: '#ffffff' } ),
+                    font:    'bold 12px sans-serif',
+                    stroke:  new Stroke( { color: 'rgba(0, 0, 0, 0.7)', width: 3 } ),
+                    offsetY: -10,
+                } );
+            }
+            return new Style( styleObj );
+        };
+
+        // --- VECTOR BASEMAP (GeoJSON) ---
+        let vectorLayer = null;
+        if ( isVector && vectorUrl ) {
+            const mapTarget = document.getElementById( 'venomaps_' + mapid );
+            if ( mapTarget ) {
+                mapTarget.style.backgroundColor = vectorBackgroundColor;
+            }
+
+            const vectorSource = new VectorSource( {
+                format: new GeoJSON(),
+            } );
+
+            // Carica GeoJSON con cache-busting per garantire che i file aggiornati vengano sempre scaricati
+            fetch( vectorUrl )
+                .then( response => {
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                    return response.json();
+                } )
+                .then( geojsonData => {
+                    const features = new GeoJSON().readFeatures( geojsonData, {
+                        dataProjection: 'EPSG:4326',
+                        featureProjection: 'EPSG:3857',
+                    } );
+                    vectorSource.addFeatures( features );
+                    console.log( '[VenoMaps Vector] features loaded:', features.length );
+                    
+                    const extent = vectorSource.getExtent();
+                    if ( vectorFitCenter && extent && extent[0] < Infinity ) {
+                        map.getView().fit( extent, { padding: [ 40, 40, 40, 40 ], maxZoom: 10 } );
+                    } else if ( ! vectorFitCenter ) {
+                        const cleanLon = parseFloat( (maplon || '').toString().replace(',', '.') );
+                        const cleanLat = parseFloat( (maplat || '').toString().replace(',', '.') );
+                        if (!isNaN(cleanLon) && !isNaN(cleanLat)) {
+                            map.getView().setCenter( fromLonLat( [ cleanLon, cleanLat ] ) );
+                        }
+                    }
+                } )
+                .catch( err => console.error( '[VenoMaps Vector] load error:', err ) );
+
+            // Cache degli stili per zoom (allineata a zoomFactor = 2 del backend)
+            const zoomStyleCache = {};
+
+            vectorLayer = new VectorLayer( {
+                source: vectorSource,
+                style: ( feature, resolution ) => {
+                    const view = map.getView();
+                    const currentZoom = Math.round(
+                        view.getZoomForResolution ? view.getZoomForResolution( resolution ) : ( view.getZoom() || 2 )
+                    );
+
+                    const geomType = feature.getGeometry().getType();
+                    if ( geomType === 'Polygon' || geomType === 'MultiPolygon' ) {
+                        return getPolygonStyle( feature, vectorLandColor, vectorBackgroundColor, vectorShowNames, vectorShowBoundaries );
+                    }
+
+                    if ( ! zoomStyleCache[ currentZoom ] ) {
+                        const baseZoom   = 2;
+                        const zoomFactor = 2;
+                        const baseRadius = parseInt( vectorSymbolSize, 10 ) || 1;
+
+                        const delta = Math.max( 0, currentZoom - baseZoom );
+                        const dynamicSize = Math.round( baseRadius * Math.pow( zoomFactor, delta ) );
+
+                        zoomStyleCache[ currentZoom ] = new Style( {
+                            image: getPointSymbol( vectorSymbolShape, dynamicSize, vectorLandColor ),
+                        } );
+                    }
+
+                    return zoomStyleCache[ currentZoom ];
+                },
+                renderMode: 'image',
+                zIndex: 0,
+            } );
+        }
 
         // --- SOURCE ---
         const markersSource = new VectorSource();
@@ -153,11 +323,16 @@ const VenoMaps = {
 
             allinfomarkers.forEach((infomarkerdom, key) => {
                 const datamarker = JSON.parse(infomarkerdom.dataset.marker);
-                if (!datamarker.lon || !datamarker.lat) return;
+                if (datamarker.lon == null || datamarker.lat == null) return;
+
+                // Supporto virgola o punto decimale
+                const cleanLon = parseFloat(datamarker.lon.toString().replace(',', '.'));
+                const cleanLat = parseFloat(datamarker.lat.toString().replace(',', '.'));
+                if (isNaN(cleanLon) || isNaN(cleanLat)) return;
                 
-                const lonLatCoords = [parseFloat(datamarker.lon), parseFloat(datamarker.lat)];
+                const lonLatCoords = [cleanLon, cleanLat];
                 const feature = new Feature(new Point(fromLonLat(lonLatCoords)));
-                const markerint = parseFloat(datamarker.size);
+                const markerint = parseFloat(datamarker.size) || 30;
                 
                 feature.set('stile', new Style({
                     image: new Icon({
@@ -299,15 +474,20 @@ const VenoMaps = {
 
         const pos = fromLonLat([parseFloat(maplon), parseFloat(maplat)]);
         const attribution = mapblock.querySelector(".venomaps-get-attribution")?.innerHTML || '';
-        let sourcesettings = { url: styleUrl, attributions: attribution };
-        if (styleUrl === 'default') sourcesettings = {};
-        sourcesettings.referrerPolicy = document.referrerPolicy || 'strict-origin-when-cross-origin';
+        console.log('[VenoMaps Vector] isVector:', isVector, '| vectorUrl:', vectorUrl, '| layers will be:', isVector && vectorUrl ? 'VECTOR + marker/route layers' : 'TILE OSM + marker/route layers');
+
+        let sourcesettings = {};
+        if ( ! isVector ) {
+            sourcesettings = { url: styleUrl, attributions: attribution };
+            if ( styleUrl === 'default' ) sourcesettings = {};
+            sourcesettings.referrerPolicy = document.referrerPolicy || 'strict-origin-when-cross-origin';
+        }
 
         map = new Map({
             target: 'venomaps_' + mapid,
             view: new View({ center: pos, zoom: zoom, maxZoom: 18, minZoom: 2 }),
             layers: [
-                new Tile({ source: new OSM(sourcesettings) }),
+                ...( isVector && vectorLayer ? [ vectorLayer ] : [ new Tile({ source: new OSM(sourcesettings) }) ]),
                 savedRoutesLayer,
                 geolocationRouteLayer,
                 markerLayer

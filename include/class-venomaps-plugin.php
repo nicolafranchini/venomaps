@@ -93,6 +93,46 @@ class Venomaps_Plugin {
 	);
 
 	/**
+	 * Default vector basemap patterns (GeoJSON).
+	 *
+	 * @var $vector_patterns
+	 */
+	private $vector_patterns = array(
+		'world-dots-grid' => array(
+			'name'          => 'World Dots Grid',
+			'file'          => 'world-dots-grid.geojson',
+			'default_shape' => 'circle',
+			'default_size'  => 2,
+			'default_color' => '#38bdf8',
+			'default_bg'    => '#0f172a',
+		),
+		'world-dots-grid-high' => array(
+			'name'          => 'World Dots Grid High',
+			'file'          => 'world-dots-grid-high.geojson',
+			'default_shape' => 'circle',
+			'default_size'  => 2,
+			'default_color' => '#38bdf8',
+			'default_bg'    => '#0f172a',
+		),
+		'world-dots-grid-hex' => array(
+			'name'          => 'World Dots Grid Hex',
+			'file'          => 'world-dots-grid-hex.geojson',
+			'default_shape' => 'circle',
+			'default_size'  => 2,
+			'default_color' => '#38bdf8',
+			'default_bg'    => '#0f172a',
+		),
+		'world-countries' => array(
+			'name'          => 'World Countries',
+			'file'          => 'world-countries.geojson',
+			'default_color' => '#38bdf8',
+			'default_bg'    => '#0f172a',
+			'show_names'    => true,
+			'show_boundaries' => true,
+		),
+	);
+
+	/**
 	 * Default map styles.
 	 *
 	 * @var $all_styles
@@ -345,6 +385,39 @@ class Venomaps_Plugin {
 	 */
 	public function get_default_coords() {
 		return $this->default_coords;
+	}
+
+	/**
+	 * Get available vector basemap patterns (GeoJSON).
+	 *
+	 * @return array
+	 */
+	public function get_vector_patterns() {
+		return $this->vector_patterns;
+	}
+
+	/**
+	 * Get the URL for a vector pattern GeoJSON file.
+	 *
+	 * @param string $pattern Pattern key.
+	 * @return string URL or empty string.
+	 */
+	public function get_vector_pattern_url( $pattern ) {
+		$patterns = $this->get_vector_patterns();
+
+		if ( ! isset( $patterns[ $pattern ] ) || empty( $patterns[ $pattern ]['file'] ) ) {
+			return '';
+		}
+
+		$file_path = dirname( __DIR__ ) . '/assets/maps/' . $patterns[ $pattern ]['file'];
+		$url       = plugins_url( '/assets/maps/' . $patterns[ $pattern ]['file'], __DIR__ );
+
+		// Cache-busting: forza il browser a ricaricare quando il file cambia.
+		if ( file_exists( $file_path ) ) {
+			$url .= ( strpos( $url, '?' ) === false ? '?' : '&' ) . 'v=' . filemtime( $file_path );
+		}
+
+		return $url;
 	}
 
 	/**
@@ -758,6 +831,35 @@ class Venomaps_Plugin {
 		$style_group = isset( $pieces[0] ) ? $pieces[0] : false;
 		$style_key = isset( $pieces[1] ) ? $pieces[1] : false;
 
+		// Vector basemap (GeoJSON): no tile URL, returns pattern source name.
+		if ( 'geojsonvector' === $style_group && isset( $styles[ $style_group ]['maps'][ $style_key ] ) ) {
+			$vector_style = $styles[ $style_group ]['maps'][ $style_key ];
+
+			$attribution = '';
+
+			if ( isset( $styles[ $style_group ]['attribution'] ) ) {
+				$attribution .= '&copy;';
+				foreach ( $styles[ $style_group ]['attribution'] as $attrib ) {
+					$attribution .= ' <a href="' . esc_url( $attrib['link'] ) . '" target="_blank" rel="noopener">' . esc_html( $attrib['title'] ) . '</a> |';
+				}
+			}
+			return array(
+				'url'                 => '',
+				'pattern_url'         => isset( $vector_style['pattern_url'] ) ? $vector_style['pattern_url'] : '',
+				'attribution'         => $attribution,
+				'group'               => $style_group,
+				'key'                 => $style_key,
+				'is_vector'           => true,
+				'pattern'             => isset( $vector_style['pattern'] ) ? $vector_style['pattern'] : 'world-dots-grid',
+				'default_shape'       => isset( $vector_style['default_shape'] ) ? $vector_style['default_shape'] : 'circle',
+				'default_size'        => isset( $vector_style['default_size'] ) ? absint( $vector_style['default_size'] ) : 2,
+				'default_color'       => isset( $vector_style['default_color'] ) ? $vector_style['default_color'] : '#38bdf8',
+				'default_bg'          => isset( $vector_style['default_bg'] ) ? $vector_style['default_bg'] : '#0f172a',
+				'show_names'          => isset( $vector_style['show_names'] ) ? (bool) $vector_style['show_names'] : false,
+				'show_boundaries'     => isset( $vector_style['show_boundaries'] ) ? (bool) $vector_style['show_boundaries'] : true,
+			);
+		}
+
 		$styleurl = ( $style_group && $style_key && isset( $styles[ $style_group ]['maps'][ $style_key ]['url'] ) ) ? $styles[ $style_group ]['maps'][ $style_key ]['url'] : 'default';
 		$styleurl = strlen( $styleurl ) ? $styleurl : 'default';
 
@@ -770,10 +872,11 @@ class Venomaps_Plugin {
 			}
 		}
 		return array(
-			'url' => $styleurl,
+			'url'       => $styleurl,
 			'attribution' => $attribution,
-			'group' => $style_group,
-			'key' => $style_key,
+			'group'     => $style_group,
+			'key'       => $style_key,
+			'is_vector' => false,
 		);
 	}
 
@@ -847,20 +950,43 @@ class Venomaps_Plugin {
 		// Ottieni i marker per trovare la destinazione.
 		$marker_settings = get_post_meta( $map_id, 'venomaps_marker', true );
 
+		// Parametri basemap vettoriale (GeoJSON) salvati come post meta per-mappa.
+		$is_vector             = ! empty( $styledata['is_vector'] );
+		$vector_pattern        = $is_vector ? sanitize_key( get_post_meta( $map_id, 'venomaps_vector_pattern', true ) ?: $styledata['pattern'] ?? '' ) : '';
+		$vector_land_color     = $is_vector ? sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_land_color', true ) ?: $styledata['default_color'] ?? '#38bdf8' ) : '';
+		$vector_background_color = $is_vector ? sanitize_hex_color( get_post_meta( $map_id, 'venomaps_vector_background_color', true ) ?: $styledata['default_bg'] ?? '#0f172a' ) : '';
+		$vector_symbol_shape   = $is_vector ? sanitize_key( get_post_meta( $map_id, 'venomaps_vector_symbol_shape', true ) ?: $styledata['default_shape'] ?? 'circle' ) : '';
+		$vector_symbol_size    = $is_vector ? absint( get_post_meta( $map_id, 'venomaps_vector_symbol_size', true ) ?: $styledata['default_size'] ?? 2 ) : 0;
+		$vector_show_names     = $is_vector ? (int) get_post_meta( $map_id, 'venomaps_vector_show_names', true ) ?: ( $styledata['show_names'] ?? false ? 1 : 0 ) : 0;
+		$vector_show_boundaries= $is_vector ? (int) get_post_meta( $map_id, 'venomaps_vector_show_boundaries', true ) ?: ( $styledata['show_boundaries'] ?? true ? 1 : 0 ) : 1;
+
+		// Vector basemap (GeoJSON): fit-to-features solo se il centro è il default.
+		$vector_fit_center = ( $lat === $this->default_coords['lat'] && $lon === $this->default_coords['lon'] );
+
 		$map_data = array(
-			'mapid' => $html_map_id,
-			'lat' => $lat,
-			'lon' => $lon,
-			'style_url' => urlencode( $styleurl ),
-			'zoom' => $zoom,
-			'zoom_scroll' => $zoom_scroll,
-			'zoom_markers' => $zoom_markers,
-			'disable_clusters' => $disable_clusters,
-			'stylekey' => $style_key,
-			'cluster_color' => $cluster_color,
-			'cluster_bg' => $cluster_bg,
-			'destination' => $destination_coords,
-			'routes' => $routes,
+			'mapid'                 => $html_map_id,
+			'lat'                   => $lat,
+			'lon'                   => $lon,
+			'style_url'             => urlencode( $styleurl ),
+			'zoom'                  => $zoom,
+			'zoom_scroll'           => $zoom_scroll,
+			'zoom_markers'          => $zoom_markers,
+			'disable_clusters'      => $disable_clusters,
+			'stylekey'              => $style_key,
+			'is_vector'             => $is_vector,
+			'cluster_color'         => $cluster_color,
+			'cluster_bg'            => $cluster_bg,
+			'destination'           => $destination_coords,
+			'routes'                => $routes,
+			'vector_pattern'        => $vector_pattern,
+			'vector_land_color'     => $vector_land_color,
+			'vector_background_color' => $vector_background_color,
+			'vector_symbol_shape'   => $vector_symbol_shape,
+			'vector_symbol_size'    => $vector_symbol_size,
+			'vector_show_names'     => $vector_show_names,
+			'vector_show_boundaries'=> $vector_show_boundaries,
+			'vector_url'              => $is_vector ? $this->get_vector_pattern_url( $vector_pattern ) : '',
+			'vector_fit_center'     => $vector_fit_center,
 		);
 
 		$infobox_index = 0;
@@ -1043,6 +1169,37 @@ class Venomaps_Plugin {
 
 		foreach ( $custom_styles as $key => $value ) {
 			$provider_styles['custom']['maps'][ 'custom' . $key ] = $value;
+		}
+
+		// Vector basemap patterns (GeoJSON): esponi solo i pattern disponibili in assets/maps/.
+		// Nessun stile di default viene iniettato: compaiono solo i pattern registrati.
+		if ( ! empty( $this->vector_patterns ) ) {
+			if ( ! isset( $provider_styles['geojsonvector'] ) ) {
+				$provider_styles['geojsonvector'] = array(
+					'attribution' => array(
+						'venomaps' => array(
+							'link'  => 'https://veno.es/venomaps/',
+							'title' => 'VenoMaps',
+						),
+					),
+					'maps' => array(),
+				);
+			}
+			foreach ( $this->vector_patterns as $pattern_key => $pattern_data ) {
+				$provider_styles['geojsonvector']['maps'][ $pattern_key ] = array(
+					'name'         => $pattern_data['name'],
+					'url'          => '',
+					'is_vector'    => true,
+					'pattern'      => $pattern_key,
+					'pattern_url'  => $this->get_vector_pattern_url( $pattern_key ),
+					'default_shape'=> isset( $pattern_data['default_shape'] ) ? $pattern_data['default_shape'] : 'circle',
+					'default_size' => isset( $pattern_data['default_size'] ) ? $pattern_data['default_size'] : 2,
+					'default_color'=> isset( $pattern_data['default_color'] ) ? $pattern_data['default_color'] : '#38bdf8',
+					'default_bg'   => isset( $pattern_data['default_bg'] ) ? $pattern_data['default_bg'] : '#0f172a',
+					'show_names'   => isset( $pattern_data['show_names'] ) ? $pattern_data['show_names'] : false,
+					'show_boundaries'=> isset( $pattern_data['show_boundaries'] ) ? $pattern_data['show_boundaries'] : true,
+				);
+			}
 		}
 
 		return $provider_styles;
