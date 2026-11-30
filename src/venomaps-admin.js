@@ -6,7 +6,8 @@ import { Style, Circle, RegularShape, Fill, Stroke, Text } from 'ol/style';
 import { extend } from 'ol/extent';
 import { fromLonLat, toLonLat } from 'ol/proj';
 import { Tile, Vector as VectorLayer } from 'ol/layer';
-import { OSM, Vector as VectorSource } from 'ol/source';
+import { OSM, Vector as VectorSource, Cluster } from 'ol/source';
+import { asArray } from 'ol/color';
 import { defaults as interactionDefaults } from 'ol/interaction/defaults';
 import { DragPan } from 'ol/interaction';
 import { GeoJSON } from 'ol/format';
@@ -26,6 +27,9 @@ const VenomapsAdmin = function(){
 	let previewRouteLayer;
 	let previewVectorSource;
 	let previewVectorLayer;
+	let previewClusterSource;
+	let previewClusterBg = '#009CD7';
+	let previewClusterColor = '#FFFFFF';
 	let routeClickListenerKey;
 	let markerTemplate;
 	/**
@@ -49,6 +53,7 @@ const VenomapsAdmin = function(){
 	    preview_getsource = null;
 	    previewVectorSource = null;
 	    previewVectorLayer = null;
+	    previewClusterSource = null;
 	    previewRouteLayer = null;
 	    previewMarkersLayer = null;
 	}
@@ -74,6 +79,7 @@ const VenomapsAdmin = function(){
 		loadPreviewMap();
 		initSettingsPage();
 		initVectorSettingsUI();
+		initClusterColorPickers();
 		initRoutesUI();
 		drawSavedRoutesOnLoad();
 		initRouteColorPickers();
@@ -190,6 +196,12 @@ const VenomapsAdmin = function(){
 		const maplat = document.querySelector('input[name="venomaps_lat"]');
 		const maplon = document.querySelector('input[name="venomaps_lon"]');
 
+		// Leggi i colori cluster salvati per questa mappa (se presenti).
+		const clusterBgInput = document.querySelector('input[name="venomaps_cluster_bg"]');
+		const clusterColorInput = document.querySelector('input[name="venomaps_cluster_color"]');
+		if (clusterBgInput)   previewClusterBg   = normalizeHexColor(clusterBgInput.value,   '#009CD7');
+		if (clusterColorInput) previewClusterColor = normalizeHexColor(clusterColorInput.value, '#FFFFFF');
+
 		if (defaultStyle && defaultStyle.is_vector) {
 			initPreviewVectorLayer(defaultStyle, maplat, maplon);
 			currentPreviewIsVector = true;
@@ -264,7 +276,12 @@ const VenomapsAdmin = function(){
 		previewRouteLayer = new VectorLayer({ source: routeSource, zIndex: 10 });
 		
 		const markersSource = new VectorSource();
-		previewMarkersLayer = new VectorLayer({ source: markersSource, zIndex: 11 });
+		previewClusterSource = new Cluster({ distance: 50, minDistance: 20, source: markersSource });
+		previewMarkersLayer = new VectorLayer({
+			source: previewClusterSource,
+			zIndex: 11,
+			style: getPreviewClusterStyle
+		});
 		
 		preview_map.addLayer(previewRouteLayer);
 		preview_map.addLayer(previewMarkersLayer);
@@ -342,6 +359,43 @@ const VenomapsAdmin = function(){
 			});
 		}
 		return new Style(styleObj);
+	}
+
+	/**
+	 * Stile cluster per la preview admin, identico al frontend.
+	 */
+	function getPreviewClusterStyle(feature) {
+		const clusterMembers = feature.get('features') || [];
+		const size = clusterMembers.length;
+		if (size === 0) return null;
+
+		if (size > 1) {
+			const cluster_bg_array = asArray(previewClusterBg).slice();
+			cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
+			const radius = Math.min(parseInt(Math.sqrt(size) + 16), 25);
+			return [
+				new Style({ 
+					image: new Circle({ 
+						radius: (7 + radius), 
+						fill: new Fill({ color: cluster_bg_array }) 
+					}) 
+				}),
+				new Style({
+					image: new Circle({ 
+						radius: radius, 
+						stroke: new Stroke({ color: previewClusterColor, width: 2 }), 
+						fill: new Fill({ color: previewClusterBg }) 
+					}),
+					text: new Text({ 
+						text: size.toString(), 
+						fill: new Fill({ color: previewClusterColor }), 
+						font: "bold 12px sans-serif" 
+					})
+				})
+			];
+		} else {
+			return clusterMembers[0].get('stile') || null;
+		}
 	}
 
 	function createVectorStyleFunction(styleObj) {
@@ -499,7 +553,12 @@ const VenomapsAdmin = function(){
 		previewRouteLayer = new VectorLayer({ source: routeSource, zIndex: 10 });
 		
 		const markersSource = new VectorSource();
-		previewMarkersLayer = new VectorLayer({ source: markersSource, zIndex: 11 });
+		previewClusterSource = new Cluster({ distance: 50, minDistance: 20, source: markersSource });
+		previewMarkersLayer = new VectorLayer({
+			source: previewClusterSource,
+			zIndex: 11,
+			style: getPreviewClusterStyle
+		});
 		
 		preview_map.addLayer(previewRouteLayer);
 		preview_map.addLayer(previewMarkersLayer);
@@ -591,10 +650,36 @@ const VenomapsAdmin = function(){
 		});
 	}
 
+	function initClusterColorPickers() {
+		const clusterColorFields = [
+			{ field: 'venomaps_cluster_bg', defaultColor: '#009CD7' },
+			{ field: 'venomaps_cluster_color', defaultColor: '#FFFFFF' }
+		];
+
+		clusterColorFields.forEach(({ field, defaultColor }) => {
+			const container = document.querySelector(`.vmap-color-picker[data-field="${field}"]`);
+			const hidden    = document.querySelector(`input[name="${field}"]`);
+			if (!container || !hidden) return;
+
+			const savedValue = normalizeHexColor(hidden.value || '', defaultColor);
+
+			mountColorDropdown(container, {
+				value: savedValue,
+				onChange: (color) => {
+					hidden.value = color;
+				if (field === 'venomaps_cluster_bg') previewClusterBg = color;
+				if (field === 'venomaps_cluster_color') previewClusterColor = color;
+				if (previewMarkersLayer) previewMarkersLayer.changed();
+				}
+			});
+		});
+	}
+
 	function syncPreviewMarkers() {
 	    if (!previewMarkersLayer) return;
 
-	    const source = previewMarkersLayer.getSource();
+	    const clusterSource = previewMarkersLayer.getSource();
+	    const source = clusterSource.getSource ? clusterSource.getSource() : clusterSource;
 	    source.clear();
 
 	    const allMarkerRows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
@@ -638,7 +723,7 @@ const VenomapsAdmin = function(){
 	                    font: 'bold 12px sans-serif'
 	                })
 	            });
-	            feature.setStyle(style);
+	            feature.set('stile', style);
 	            source.addFeature(feature);
 	        }
 	    });

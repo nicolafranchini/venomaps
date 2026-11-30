@@ -923,6 +923,16 @@ class Venomaps_Plugin {
 		$cluster_color = esc_attr( $args['cluster_color'] );
 		$cluster_bg = esc_attr( $args['cluster_bg'] );
 
+		// Il post meta salvato per la singola mappa prevale sugli attributi dello shortcode.
+		$cluster_bg_meta    = sanitize_hex_color( get_post_meta( $map_id, 'venomaps_cluster_bg', true ) );
+		$cluster_color_meta = sanitize_hex_color( get_post_meta( $map_id, 'venomaps_cluster_color', true ) );
+		if ( '' !== $cluster_bg_meta ) {
+			$cluster_bg = $cluster_bg_meta;
+		}
+		if ( '' !== $cluster_color_meta ) {
+			$cluster_color = $cluster_color_meta;
+		}
+
 		$zoom = esc_attr( $args['zoom'] );
 		$zoom_scroll = rest_sanitize_boolean( $args['scroll'] );
 		$search = rest_sanitize_boolean( $args['search'] );

@@ -317,6 +317,10 @@ class Venomaps_Edit {
 			$vector_show_names    = get_post_meta( $post->ID, 'venomaps_vector_show_names', true );
 			$vector_show_boundaries = get_post_meta( $post->ID, 'venomaps_vector_show_boundaries', true );
 
+			// Clusters per-mappa (sovrascrivono gli attributi dello shortcode per retrocompatibilità).
+			$cluster_bg       = get_post_meta( $post->ID, 'venomaps_cluster_bg', true );
+			$cluster_color    = get_post_meta( $post->ID, 'venomaps_cluster_color', true );
+
 			// Determina se lo stile attuale è vettoriale.
 			$is_vector_style = ( isset( $styledata['is_vector'] ) && $styledata['is_vector'] );
 
@@ -382,6 +386,30 @@ class Venomaps_Edit {
 							<input type="checkbox" name="venomaps_vector_show_boundaries" value="1" <?php checked( ! empty( $vector_show_boundaries ) ? $vector_show_boundaries : ( $default_bounds ? 1 : 0 ), 1 ); ?>>
 							<?php esc_html_e( 'Show boundaries', 'venomaps' ); ?>
 						</label>
+					</div>
+				</div>
+			</div>
+
+			<hr>
+
+			<?php
+			// --- CLUSTERS: impostazioni per-mappa ---
+			$default_cluster_bg    = '#009CD7';
+			$default_cluster_color = '#FFFFFF';
+			?>
+			<div class="wpol-form-group vmap-cluster-settings">
+				<strong><?php esc_html_e( 'Clusters', 'venomaps' ); ?></strong>
+				<div class="vmap-flex vmap-flex-collapse">
+					<div class="wpol-form-group vmap-vector-field-cluster_bg">
+						<label><?php esc_html_e( 'Clusters background', 'venomaps' ); ?></label>
+						<div class="vmap-color-picker" data-field="venomaps_cluster_bg" data-default-color="<?php echo esc_attr( $default_cluster_bg ); ?>"></div>
+						<input type="hidden" name="venomaps_cluster_bg" value="<?php echo esc_attr( '' !== $cluster_bg ? $cluster_bg : $default_cluster_bg ); ?>">
+					</div>
+
+					<div class="wpol-form-group vmap-vector-field-cluster_color">
+						<label><?php esc_html_e( 'Clusters color', 'venomaps' ); ?></label>
+						<div class="vmap-color-picker" data-field="venomaps_cluster_color" data-default-color="<?php echo esc_attr( $default_cluster_color ); ?>"></div>
+						<input type="hidden" name="venomaps_cluster_color" value="<?php echo esc_attr( '' !== $cluster_color ? $cluster_color : $default_cluster_color ); ?>">
 					</div>
 				</div>
 			</div>
@@ -691,6 +719,10 @@ class Venomaps_Edit {
 		update_post_meta( $post_id, 'venomaps_vector_symbol_size', absint( isset( $_POST['venomaps_vector_symbol_size'] ) ? wp_unslash( $_POST['venomaps_vector_symbol_size'] ) : '' ) );
 		update_post_meta( $post_id, 'venomaps_vector_show_names', absint( isset( $_POST['venomaps_vector_show_names'] ) ? wp_unslash( $_POST['venomaps_vector_show_names'] ) : 0 ) );
 		update_post_meta( $post_id, 'venomaps_vector_show_boundaries', absint( isset( $_POST['venomaps_vector_show_boundaries'] ) ? wp_unslash( $_POST['venomaps_vector_show_boundaries'] ) : 1 ) );
+
+		// Clusters per-mappa (retrocompatibile con gli attributi dello shortcode).
+		update_post_meta( $post_id, 'venomaps_cluster_bg', sanitize_hex_color( isset( $_POST['venomaps_cluster_bg'] ) ? wp_unslash( $_POST['venomaps_cluster_bg'] ) : '' ) );
+		update_post_meta( $post_id, 'venomaps_cluster_color', sanitize_hex_color( isset( $_POST['venomaps_cluster_color'] ) ? wp_unslash( $_POST['venomaps_cluster_color'] ) : '' ) );
 
 		// Recuperiamo schema e default dal plugin.
 		$schema   = $this->plugin->get_field_schema();
