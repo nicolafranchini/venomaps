@@ -106,6 +106,11 @@ Default maps data provided by: OpenStreetMap [ODbL](https://www.openstreetmap.or
 * New: Customizable World Dots Grid
 * New: Customizable World Dots Hexagonal Grid
 * New: Paginated Markers list inside map editor
+* Update: Marker search now matches on title and infobox content, but suggestions show titles only
+* New: Infobox opens automatically when a marker is selected from the search input
+* New: Infobox closes automatically when its marker is no longer visible (search or cluster)
+* Update: Clustering disabled during active search for real marker positions
+* Fix: Removed zoom-on-select to avoid elastic effect on first zoom-out
 
 = 2.2.3 =
 * New: Export markers CSV from the Markers metabox to re-import into other maps/CPT

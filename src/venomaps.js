@@ -149,7 +149,6 @@ const VenoMaps = {
                         featureProjection: 'EPSG:3857',
                     } );
                     vectorSource.addFeatures( features );
-                    console.log( '[VenoMaps Vector] features loaded:', features.length );
                     
                     const extent = vectorSource.getExtent();
                     if ( vectorFitCenter && extent && extent[0] < Infinity ) {
@@ -362,7 +361,16 @@ const VenoMaps = {
                         element: labelDom,
                     }));
                     feature.set('panel', labelDom);
-                }
+                    }
+
+                    // Pre-computiamo una stringa di ricerca unificata (title + infobox testo)
+                    // una sola volta all'inizializzazione, così updateSearch non tocca il DOM.
+                    const title = datamarker.title || '';
+                    const infoboxText = datamarker.infobox_text || '';
+                    const searchableText = (( title || '' ) + ' ' + ( infoboxText || '' )).toLowerCase().replace( /\s+/g, ' ' ).trim();
+                    feature.set( 'title', title );
+                    feature.set( 'searchable_text', searchableText );
+
                 features.push(feature);
             });
 
@@ -394,29 +402,61 @@ const VenoMaps = {
 
         const updateSearch = (term) => {
 
-            // const searchTerm = term.toLowerCase();
             const normalizedSearchTerm = term.toLowerCase().replace(/\s+/g, ' ').trim();
+            const hasTerm = normalizedSearchTerm.length > 0;
 
             let featuresToShow = [];
+            let exactMatchFeature = null;
 
             markersSource.forEachFeature((feature) => {
-                const panel = feature.get('panel');
                 let isVisible = true;
-                if (normalizedSearchTerm.length > 2) {
-                    const rawText = panel?.querySelector('.wpol-infolabel')?.innerText || '';
-                    
-                    // 2. Normalizziamo anche il testo dell'infobox nello stesso modo
-                    const infoboxText = rawText.toLowerCase().replace(/\s+/g, ' ').trim();
-
-                    isVisible = infoboxText.includes(normalizedSearchTerm);
+                if (hasTerm) {
+                    const searchableText = feature.get('searchable_text') || '';
+                    isVisible = searchableText.includes(normalizedSearchTerm);
                     if (isVisible) featuresToShow.push(feature);
                 }
                 feature.set('is_matching_search', isVisible);
+
+                // Chiudi il pannello se il marker non è più visibile (per ricerca o cluster)
+                const panel = feature.get('panel');
+                if (panel && !isVisible) {
+                    panel.classList.add('infobox-closed');
+                    panel.classList.remove('was-open');
+                }
+
+                // Match esatto sul titolo: usato per aprire l'infobox del marker selezionato dal datalist
+                const title = feature.get('title') || '';
+                if (title.toLowerCase() === normalizedSearchTerm) {
+                    exactMatchFeature = feature;
+                }
             });
 
-            markerLayer.getSource().refresh();
+            // Durante la ricerca disattivo il clustering così i marker matching
+            // sono mostrati alla posizione reale (non raggruppati in cluster).
+            // Quando il termine viene cancellato, ripristino il clustering.
+            if (!disable_clusters) {
+                clusterSource.setDistance(hasTerm ? 0 : 50);
+            }
 
-            if (normalizedSearchTerm.length > 2 && featuresToShow.length > 0) {
+
+            // Se c'è un match esatto sul titolo, sposto solo il centro della mappa sul marker
+            // senza toccare lo zoom corrente (soluzione B: niente effetto elastico al primo zoom-out).
+            // Apro l'infobox.
+            if (exactMatchFeature) {
+                const view = map.getView();
+                view.animate({
+                    center: exactMatchFeature.getGeometry().getCoordinates(),
+                    duration: 500,
+                });
+                const panel = exactMatchFeature.get('panel');
+                if (panel) {
+                    panel.classList.remove('infobox-closed');
+                    panel.classList.add('was-open');
+                    const panelContainer = panel.closest('.ol-overlay-container') || panel.parentElement;
+                    panelContainer.style.zIndex = String(nextPanelZ++);
+                }
+            } else if (normalizedSearchTerm.length > 2 && featuresToShow.length > 0) {
+                // Zoom sui risultati di ricerca (solo se termine significativo e nessun match esatto)
                 const tempSource = new VectorSource({ features: featuresToShow });
                 map.getView().fit(tempSource.getExtent(), { duration: 500, padding: [100, 100, 100, 100], maxZoom: 15 });
             }
@@ -474,7 +514,6 @@ const VenoMaps = {
 
         const pos = fromLonLat([parseFloat(maplon), parseFloat(maplat)]);
         const attribution = mapblock.querySelector(".venomaps-get-attribution")?.innerHTML || '';
-        console.log('[VenoMaps Vector] isVector:', isVector, '| vectorUrl:', vectorUrl, '| layers will be:', isVector && vectorUrl ? 'VECTOR + marker/route layers' : 'TILE OSM + marker/route layers');
 
         let sourcesettings = {};
         if ( ! isVector ) {
@@ -527,7 +566,14 @@ const VenoMaps = {
 
         const searchInput = mapblock.querySelector(".venomaps-search");
         if (searchInput) {
-            searchInput.addEventListener("input", (e) => updateSearch(e.target.value));
+            let searchTimer = null;
+            const runSearch = (value) => {
+                clearTimeout(searchTimer);
+                searchTimer = setTimeout(() => updateSearch(value), 150);
+            };
+            searchInput.addEventListener("input", (e) => runSearch(e.target.value));
+            // La selezione da <datalist> su alcuni browser scatena change anziché input
+            searchInput.addEventListener("change", (e) => runSearch(e.target.value));
         }
 
         const directionsButton = document.getElementById('get-directions-' + mapid);
@@ -544,6 +590,9 @@ const VenoMaps = {
             let hasInteracted = false;
 
             markerLayer.getFeatures(event.pixel).then((clickedFeatures) => {
+                // Ignora click durante un'animazione della vista (es. selezione dal search)
+                if (map.getView().getAnimating()) return;
+
                 if (clickedFeatures.length > 0) {
                     const clusterMembers = clickedFeatures[0].get('features') || [clickedFeatures[0]];
                     const view = map.getView();
