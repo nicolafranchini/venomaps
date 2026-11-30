@@ -2,7 +2,7 @@ import './venomaps-admin.css';
 import { patchFirefoxCanvas } from './canvas-compat.js';
 import { Feature, Map, View, Overlay } from 'ol';
 import { Point } from 'ol/geom';
-import { Style, Circle, RegularShape, Fill, Stroke, Text } from 'ol/style';
+import { Style, Circle, RegularShape, Fill, Stroke, Text, Icon } from 'ol/style';
 import { extend } from 'ol/extent';
 import { fromLonLat, toLonLat } from 'ol/proj';
 import { Tile, Vector as VectorLayer } from 'ol/layer';
@@ -69,7 +69,7 @@ const VenomapsAdmin = function(){
 	const INFOBOX_EDITOR_ID = 'vmap-marker-infobox';
 	let infoboxEditorInitialized = false;
 	let infoboxSyncLocked = false;
-	const defaultIcon = '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" width="30px" height="30px" fill="currentColor" viewBox="0 0 30 30" xml:space="preserve"><path d="M15,1C8.7,1,3.5,6.1,3.5,12.3S8.3,22.8,15,28.7c6.7-5.9,11.5-10.2,11.5-16.4S21.3,1,15,1z M15,17.2 c-2.5,0-4.6-2.1-4.6-4.6c0-2.5,2.1-4.6,4.6-4.6s4.6,2.1,4.6,4.6C19.6,15.1,17.5,17.2,15,17.2z"/></svg>';
+	const defaultIcon = '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" width="30px" height="30px" fill="currentColor" viewBox="0 0 30 30" xml:space="preserve"><path fill="#ffffff" d="M15,0C8.1,0,2.5,5.5,2.5,12.3S8,23.9,15,30c7-6.1,12.5-10.9,12.5-17.7S21.9,0,15,0z"/><path fill="currentColor" d="M15,1C8.7,1,3.5,6.1,3.5,12.3S8.3,22.8,15,28.7c6.7-5.9,11.5-10.2,11.5-16.4S21.3,1,15,1z M15,17.2 c-2.5,0-4.6-2.1-4.6-4.6c0-2.5,2.1-4.6,4.6-4.6s4.6,2.1,4.6,4.6C19.6,15.1,17.5,17.2,15,17.2z"/></svg>';
 
 	function init() {
 		initModal();
@@ -711,18 +711,22 @@ const VenomapsAdmin = function(){
 
 	            const labelNumber = !isNaN(parseInt(markerKey, 10)) ? (parseInt(markerKey, 10) + 1) : (index + 1);
 
-	            const style = new Style({
-	                image: new Circle({
-	                    radius: 10,
-	                    fill: new Fill({ color: 'rgba(255, 100, 50, 0.8)' }),
-	                    stroke: new Stroke({ color: '#fff', width: 2 })
-	                }),
-	                text: new Text({
-	                    text: labelNumber.toString(),
-	                    fill: new Fill({ color: '#fff' }),
-	                    font: 'bold 12px sans-serif'
-	                })
-	            });
+	            const markerSize = parseFloat(data.size) || 30;
+	            const markerColor = normalizeHexColor(data.color, '#000000');
+	            let markerImage;
+	            if (data.icon) {
+	                markerImage = new Icon({
+	                    src: data.icon,
+	                    height: markerSize,
+	                    anchor: [0.5, 1],
+	                    anchorXUnits: 'fraction',
+	                    anchorYUnits: 'fraction',
+	                    crossOrigin: 'anonymous'
+	                });
+	            } else {
+	                markerImage = getDefaultMarkerIcon(markerColor, markerSize);
+	            }
+	            const style = new Style({ image: markerImage });
 	            feature.set('stile', style);
 	            source.addFeature(feature);
 	        }
@@ -1570,6 +1574,23 @@ function reIndexMarkers() {
 			return color.toLowerCase();
 		}
 		return fallback == null ? '' : fallback;
+	}
+	/**
+	 * Restituisce un'Icona OpenLayers generata dall'SVG di default del plugin,
+	 * con il colore del marker applicato al posto di currentColor.
+	 */
+	function getDefaultMarkerIcon(color, size) {
+	    const svg = defaultIcon
+	        .replace(/fill="currentColor"/g, 'fill="' + color + '"');
+	    const dataUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+	    return new Icon({
+	        src: dataUrl,
+	        height: size,
+	        anchor: [0.5, 1],
+	        anchorXUnits: 'fraction',
+	        anchorYUnits: 'fraction',
+	        crossOrigin: 'anonymous'
+	    });
 	}
 
 	function mountNativeColorInput(container, value, onChange) {
