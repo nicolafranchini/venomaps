@@ -60,6 +60,7 @@ const VenomapsAdmin = function(){
 	let markersTotalPages = 1;
 	const colorPaletteInstances = new WeakMap();
 	const colorPickerInstances = new WeakMap();
+	const routeColorPickerInstances = new WeakMap();
 	const INFOBOX_EDITOR_ID = 'vmap-marker-infobox';
 	let infoboxEditorInitialized = false;
 	let infoboxSyncLocked = false;
@@ -75,6 +76,7 @@ const VenomapsAdmin = function(){
 		initVectorSettingsUI();
 		initRoutesUI();
 		drawSavedRoutesOnLoad();
+		initRouteColorPickers();
 		syncPreviewMarkers();
 		initFormValidation();
 		initCsvExport();
@@ -642,7 +644,16 @@ const VenomapsAdmin = function(){
 	    });
 	}
 
-	function drawSavedRoutesOnLoad() {
+	/**
+	 * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
+	 */
+	const ROUTE_DEFAULT_COLORS = ['#0073aa', '#d9534f', '#5cb85c', '#f0ad4e'];
+
+	function routeDefaultColor(index) {
+		return ROUTE_DEFAULT_COLORS[index % ROUTE_DEFAULT_COLORS.length];
+	}
+
+		function drawSavedRoutesOnLoad() {
 		if (!previewRouteLayer || !preview_map) {
 			return;
 		}
@@ -664,11 +675,12 @@ const VenomapsAdmin = function(){
 			dataProjection: 'EPSG:4326',
 			featureProjection: 'EPSG:3857'
 		});
-		const routeColors = ['#0073aa', '#d9534f', '#5cb85c', '#f0ad4e'];
 		let featuresExist = false;
 
 		allRouteRows.forEach((row, index) => {
 			const geometryInput = row.querySelector('.vmap-route-geometry');
+			const colorInput = row.querySelector('.vmap-route-color');
+			const routeColor = colorInput ? normalizeHexColor(colorInput.value, routeDefaultColor(index)) : routeDefaultColor(index);
 			
 			if (geometryInput && geometryInput.value && geometryInput.value.trim() !== '') {
 				try {
@@ -676,15 +688,15 @@ const VenomapsAdmin = function(){
 					if (feature.getGeometry() && feature.getGeometry().getCoordinates().length > 0) {
 						const style = new Style({
 							stroke: new Stroke({
-								color: routeColors[index % routeColors.length],
+								color: routeColor,
 								width: 5,
 								lineCap: 'round', lineJoin: 'round'
 							})
-						});
-						feature.setStyle(style);
-						routeSource.addFeature(feature);
-						featuresExist = true;
-					}
+						})
+					feature.setStyle(style);
+					routeSource.addFeature(feature);
+					featuresExist = true;
+				}
 				} catch (e) {
 					console.error(`Riga #${index}: ERROR parsing saved geometry.`, e);
 				}
@@ -699,7 +711,30 @@ const VenomapsAdmin = function(){
 		}
 	}
 
-	function reIndexMarkers() {
+
+		function mountRouteColorPicker(row) {
+		const container = row.querySelector('.vmap-color-picker');
+		const input = row.querySelector('.vmap-route-color');
+		if (!container || !input) return;
+		const routeRow = container.closest('.vmap-route-row');
+		const index = routeRow ? parseInt(routeRow.dataset.index, 10) : 0;
+		const instance = mountColorDropdown(container, {
+			value: normalizeHexColor(input.value || '', routeDefaultColor(index)),
+			onChange: (color) => {
+				input.value = color;
+				drawSavedRoutesOnLoad();
+			}
+		});
+		if (instance) {
+			routeColorPickerInstances.set(container, instance);
+		}
+	}
+
+	function initRouteColorPickers() {
+		document.querySelectorAll('#vmap-routes-container .vmap-route-row').forEach(mountRouteColorPicker);
+	}
+
+function reIndexMarkers() {
 		const rows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
 		rows.forEach((row, index) => {
 			row.dataset.markerKey = index;
@@ -1040,14 +1075,13 @@ const VenomapsAdmin = function(){
 
 				const geometryInput = newRow.querySelector('.vmap-route-geometry');
 				if (geometryInput) geometryInput.name = `venomaps_routes[${nextIndex}][geometry]`;
-				
-				const stopsContainer = newRow.querySelector('.vmap-route-stops-select');
-				if (stopsContainer) {
-					 stopsContainer.innerHTML = 'No markers available yet.';
-				}
+
+				const colorInput = newRow.querySelector('.vmap-route-color');
+				if (colorInput) colorInput.name = `venomaps_routes[${nextIndex}][color]`;
 
 				list.appendChild(newRow);
 				updateAllRouteSelects();
+				mountRouteColorPicker(newRow);
 			}
 		});
 	}
@@ -1068,7 +1102,9 @@ const VenomapsAdmin = function(){
 		}
 		
 		const format = new GeoJSON({ dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
-		const primaryStyle = new Style({ stroke: new Stroke({ color: '#0073aa', width: 6, lineCap: 'round', lineJoin: 'round' }) });
+		const targetColorInput = targetRow.querySelector('.vmap-route-color');
+		const targetRouteColor = targetColorInput ? normalizeHexColor(targetColorInput.value, '#0073aa') : '#0073aa';
+		const primaryStyle = new Style({ stroke: new Stroke({ color: targetRouteColor, width: 6, lineCap: 'round', lineJoin: 'round' }) });
 		const alternativeStyle = new Style({ stroke: new Stroke({ color: '#888', width: 4, lineCap: 'round', lineJoin: 'round' }) });
 		
 		routes.forEach((route) => {

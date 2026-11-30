@@ -51471,8 +51471,7 @@ var venomaps = (function () {
           let map; 
           let routeInfoOverlay = null;
           let nextPanelZ = 10;
-                  let clusterUpdateScheduled = false;
-
+          let clusterUpdateScheduled = false;
 
           /**
            * Restituisce l'istanza corretta di ol/style/Image per un simbolo puntuale.

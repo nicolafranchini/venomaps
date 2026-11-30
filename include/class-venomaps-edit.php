@@ -198,12 +198,17 @@ class Venomaps_Edit {
 
 								<div class="vmap-route-stops-select">
 									<?php foreach ( $markers as $marker_key => $marker_data ) : ?>
-									<label>
-										<input class="vmap-change-route" type="checkbox" value="<?php echo esc_attr( $marker_key ); ?>" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][stops][]" <?php checked( ! empty( $route_data['stops'] ) && in_array( $marker_key, $route_data['stops'] ) ); ?> placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>"> <?php echo esc_html( ! empty( $marker_data['title'] ) ? $marker_data['title'] : 'Marker #' . ( $marker_key + 1 ) ); ?>
-									</label>
+										<label>
+											<input class="vmap-change-route" type="checkbox" value="<?php echo esc_attr( $marker_key ); ?>" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][stops][]" <?php checked( ! empty( $route_data['stops'] ) && in_array( $marker_key, $route_data['stops'] ) ); ?> placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>"> <?php echo esc_html( ! empty( $marker_data['title'] ) ? $marker_data['title'] : 'Marker #' . ( $marker_key + 1 ) ); ?>
+										</label>
 									<?php endforeach; ?>
 								</div>
 
+								<div class="wpol-form-group vmap-route-color-field">
+									<label><?php esc_html_e( 'Color', 'venomaps' ); ?></label>
+									<div class="vmap-color-picker"></div>
+									<input type="hidden" class="vmap-route-color" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][color]" value="<?php echo esc_attr( $route_data['color'] ?? '' ); ?>">
+								</div>
 								<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
 								<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
 							</div>
@@ -220,18 +225,19 @@ class Venomaps_Edit {
 						<strong><?php esc_html_e( 'Route', 'venomaps' ); ?> #__NUM__</strong>
 						<div class="vmap-flex vmap-flex-collapse vmap-align-center">
 
-							<input type="text" class="vmap-route-title" value="" placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>">
 
 							<!-- Questo contenitore ora è vuoto. Lo popolerà interamente la funzione JS `updateAllRouteSelects` -->
 							<div class="vmap-route-stops-select">
 							</div>
+						<input type="text" class="vmap-route-title" value="" placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>">
 
-							<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
-							<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
+						<div class="wpol-form-group vmap-route-color-field">
+							<label><?php esc_html_e( 'Color', 'venomaps' ); ?></label>
+							<div class="vmap-color-picker"></div>
+							<input type="hidden" class="vmap-route-color" value="">
 						</div>
-						<!-- L'input della geometria non ha l'attributo 'name', che verrà aggiunto via JS. Questo è corretto. -->
-						<input type="hidden" class="vmap-route-geometry" value="">
-						<small class="vmap-route-status"></small>
+						<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
+						<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
 					</div>
 				</div>
 			<?php endif; ?>
@@ -731,6 +737,7 @@ class Venomaps_Edit {
 						'stops'    => array_map( 'absint', $route['stops'] ),
 						'geometry' => sanitize_textarea_field( $route['geometry'] ),
 						'title'    => sanitize_text_field( $route['title'] ?? '' ),
+						'color'    => sanitize_hex_color( $route['color'] ?? '' ),
 					);
 				}
 			}

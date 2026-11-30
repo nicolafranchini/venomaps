@@ -478,6 +478,20 @@ textarea.vmap-form-control {
     font-weight: bold;
 }
 
+.vmap-route-color-field {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+    white-space: nowrap;
+}
+.vmap-route-color-field label {
+    font-size: 0.85rem;
+    margin: 0;
+    color: #666;
+    white-space: nowrap;
+}
+
 .vmap-marker-box-right .wp-editor-wrap {
 	max-width: 100%;
 }
