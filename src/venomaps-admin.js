@@ -735,14 +735,15 @@ const VenomapsAdmin = function(){
 
 	/**
 	 * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
+	 * Allineati alla palette usata sul frontend (src/venomaps.js).
 	 */
-	const ROUTE_DEFAULT_COLORS = ['#0073aa', '#d9534f', '#5cb85c', '#f0ad4e'];
+	const ROUTE_DEFAULT_COLORS = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
 
 	function routeDefaultColor(index) {
 		return ROUTE_DEFAULT_COLORS[index % ROUTE_DEFAULT_COLORS.length];
 	}
 
-		function drawSavedRoutesOnLoad() {
+	function drawSavedRoutesOnLoad() {
 		if (!previewRouteLayer || !preview_map) {
 			return;
 		}
@@ -800,8 +801,7 @@ const VenomapsAdmin = function(){
 		}
 	}
 
-
-		function mountRouteColorPicker(row) {
+	function mountRouteColorPicker(row) {
 		const container = row.querySelector('.vmap-color-picker');
 		const input = row.querySelector('.vmap-route-color');
 		if (!container || !input) return;
@@ -823,7 +823,7 @@ const VenomapsAdmin = function(){
 		document.querySelectorAll('#vmap-routes-container .vmap-route-row').forEach(mountRouteColorPicker);
 	}
 
-function reIndexMarkers() {
+	function reIndexMarkers() {
 		const rows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
 		rows.forEach((row, index) => {
 			row.dataset.markerKey = index;
@@ -1192,7 +1192,8 @@ function reIndexMarkers() {
 		
 		const format = new GeoJSON({ dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
 		const targetColorInput = targetRow.querySelector('.vmap-route-color');
-		const targetRouteColor = targetColorInput ? normalizeHexColor(targetColorInput.value, '#0073aa') : '#0073aa';
+		const routeIndex = targetRow ? parseInt(targetRow.dataset.index, 10) : 0;
+		const targetRouteColor = targetColorInput ? normalizeHexColor(targetColorInput.value, routeDefaultColor(routeIndex)) : routeDefaultColor(routeIndex);
 		const primaryStyle = new Style({ stroke: new Stroke({ color: targetRouteColor, width: 6, lineCap: 'round', lineJoin: 'round' }) });
 		const alternativeStyle = new Style({ stroke: new Stroke({ color: '#888', width: 4, lineCap: 'round', lineJoin: 'round' }) });
 		

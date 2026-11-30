@@ -388,9 +388,11 @@ const VenoMaps = {
                     if (feature && feature.getGeometry()) {
                         feature.set('route_data', routeData);
                         feature.set('route_title', routeData.title);
+                        // Colore selezionato in map-edit; fallback alla palette hardcoded per posizione
+                        const routeColor = routeData.color ? routeData.color : routeColors[index % routeColors.length];
                         feature.setStyle(new Style({
                             stroke: new Stroke({
-                                color: routeColors[index % routeColors.length],
+                                color: routeColor,
                                 width: 6, lineCap: 'round', lineJoin: 'round'
                             })
                         }));
