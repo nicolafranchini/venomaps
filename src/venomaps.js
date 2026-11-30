@@ -1,6 +1,6 @@
 import './venomaps.css'; // Rollup userà questo per generare il file CSS
 import { patchFirefoxCanvas } from './canvas-compat.js';
-import { Map, View, Overlay, Feature } from 'ol';
+import { Map as OlMap, View, Overlay, Feature } from 'ol';
 import { fromLonLat } from 'ol/proj';
 import { Point, LineString } from 'ol/geom';
 import { Style, Icon, Circle, RegularShape, Fill, Stroke, Text } from 'ol/style';
@@ -524,7 +524,7 @@ const VenoMaps = {
             sourcesettings.referrerPolicy = document.referrerPolicy || 'strict-origin-when-cross-origin';
         }
 
-        map = new Map({
+        map = new OlMap({
             target: 'venomaps_' + mapid,
             view: new View({ center: pos, zoom: zoom, maxZoom: 18, minZoom: 2 }),
             layers: [

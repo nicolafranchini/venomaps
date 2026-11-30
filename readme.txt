@@ -111,6 +111,7 @@ Default maps data provided by: OpenStreetMap [ODbL](https://www.openstreetmap.or
 * New: Infobox closes automatically when its marker is no longer visible (search or cluster)
 * Update: Clustering disabled during active search for real marker positions
 * Fix: Removed zoom-on-select to avoid elastic effect on first zoom-out
+* Update: Select Route stop-points with FormTokenField
 
 = 2.2.3 =
 * New: Export markers CSV from the Markers metabox to re-import into other maps/CPT

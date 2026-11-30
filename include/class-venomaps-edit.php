@@ -52,6 +52,9 @@ class Venomaps_Edit {
 				wp_enqueue_style( 'venomaps-admin', plugin_dir_url( __DIR__ ) . 'css/venomaps-admin-bundle' . $min . '.css', array( 'wp-components' ), VENOMAPS_VERSION );
 				wp_register_script( 'venomaps-admin', plugin_dir_url( __DIR__ ) . 'js/venomaps-admin-bundle' . $min . '.js', array( 'wp-components', 'wp-element' ), VENOMAPS_VERSION, true );
 
+				// Componente WordPress nativo per token (pills) - usato per le stops delle route.
+				wp_enqueue_script( 'wp-form-token-field', null, array( 'wp-element', 'wp-components', 'wp-data', 'wp-compose', 'wp-keycodes', 'lodash' ), VENOMAPS_VERSION, true );
+
 				// --- RECUPERO SETTINGS GLOBALI ---
 				$global_settings = get_option( 'venomaps_settings', array() );
 				$plugin_defaults = $this->plugin->get_default_settings(); // I tuoi default hardcoded.
@@ -70,8 +73,15 @@ class Venomaps_Edit {
 					'styles'           => wp_json_encode( $this->plugin->available_styles() ),
 					'ajax_url'         => admin_url( 'admin-ajax.php' ),
 					'nonce'            => wp_create_nonce( 'vmap-ajax-nonce' ),
-					'default_settings' => wp_json_encode( $merged_defaults ), // <--- Ora contiene i tuoi Style settings
+					'default_settings' => wp_json_encode( $merged_defaults ),
 					'color_palette'    => $this->plugin->get_marker_color_palette(),
+					'i18n' => array(
+						'error_unsaved_route' => __( 'ERROR: Please click "Preview" to generate the route before saving.', 'venomaps' ),
+						'start_typing' => __( 'Start typing.', 'venomaps' ),
+						'start_typing_marker' => __( 'Start typing a marker Title.', 'venomaps' ),
+						'select_marker' => __( 'Select a marker from suggestions.', 'venomaps' ),
+						'route_selected' => __( 'Route selected. Click an alternative to change.', 'venomaps' ),
+					),
 				);
 
 				wp_localize_script( 'venomaps-admin', 'venomapsAdminVars', $venomaps_vars );
@@ -192,23 +202,19 @@ class Venomaps_Edit {
 						<div class="vmap-route-row" id="vmap-route-row-<?php echo esc_attr( $index ); ?>" data-index="<?php echo esc_attr( $index ); ?>">
 							<strong><?php esc_html_e( 'Route', 'venomaps' ); ?> #<?php echo esc_attr( $index + 1 ); ?></strong>
 
-							<div class="vmap-flex vmap-flex-collapse vmap-align-center">
+							<div class="vmap-flex vmap-flex-collapse vmap-align-start">
 
 								<input type="text" class="vmap-route-title" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][title]" value="<?php echo esc_html( $route_data['title'] ?? '' ); ?>">
 
-								<div class="vmap-route-stops-select">
-									<?php foreach ( $markers as $marker_key => $marker_data ) : ?>
-										<label>
-											<input class="vmap-change-route" type="checkbox" value="<?php echo esc_attr( $marker_key ); ?>" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][stops][]" <?php checked( ! empty( $route_data['stops'] ) && in_array( $marker_key, $route_data['stops'] ) ); ?> placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>"> <?php echo esc_html( ! empty( $marker_data['title'] ) ? $marker_data['title'] : 'Marker #' . ( $marker_key + 1 ) ); ?>
-										</label>
-									<?php endforeach; ?>
-								</div>
-
-								<div class="wpol-form-group vmap-route-color-field">
-									<label><?php esc_html_e( 'Color', 'venomaps' ); ?></label>
+								<div class="vmap-route-color-field">
 									<div class="vmap-color-picker"></div>
 									<input type="hidden" class="vmap-route-color" name="venomaps_routes[<?php echo esc_attr( $index ); ?>][color]" value="<?php echo esc_attr( $route_data['color'] ?? '' ); ?>">
 								</div>
+
+								<div class="vmap-route-stops-select" data-route-index="<?php echo esc_attr( $index ); ?>" data-stops='<?php echo esc_attr( wp_json_encode( $route_data['stops'] ?? array() ) ); ?>'>
+									<!-- Popolato da JS con wp.components.FormTokenField -->
+								</div>
+
 								<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
 								<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
 							</div>
@@ -223,23 +229,25 @@ class Venomaps_Edit {
 				<div id="vmap-route-template" style="display: none;">
 					<div class="vmap-route-row" id="vmap-route-row-__INDEX__" data-index="__INDEX__">
 						<strong><?php esc_html_e( 'Route', 'venomaps' ); ?> #__NUM__</strong>
-						<div class="vmap-flex vmap-flex-collapse vmap-align-center">
+						<div class="vmap-flex vmap-flex-collapse vmap-align-start">
+							<input type="text" class="vmap-route-title" value="" placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>">
 
-
-							<!-- Questo contenitore ora è vuoto. Lo popolerà interamente la funzione JS `updateAllRouteSelects` -->
-							<div class="vmap-route-stops-select">
+							<div class="vmap-route-color-field">
+								<div class="vmap-color-picker"></div>
+								<input type="hidden" class="vmap-route-color" value="">
 							</div>
-						<input type="text" class="vmap-route-title" value="" placeholder="<?php esc_html_e( 'Title', 'venomaps' ); ?>">
 
-						<div class="wpol-form-group vmap-route-color-field">
-							<label><?php esc_html_e( 'Color', 'venomaps' ); ?></label>
-							<div class="vmap-color-picker"></div>
-							<input type="hidden" class="vmap-route-color" value="">
+							<div class="vmap-route-stops-select" data-stops="[]"></div>
+
+							<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
+							<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
 						</div>
-						<button type="button" class="button vmap-preview-route" style="margin-left:auto;"><?php esc_html_e( 'Preview', 'venomaps' ); ?></button>
-						<div class="vmap-del-route wpol-btn-link"><span class="dashicons dashicons-trash"></span></div>
+
+						<input type="hidden" class="vmap-route-geometry" value="">
+						<small class="vmap-route-status"></small>
 					</div>
 				</div>
+
 			<?php endif; ?>
 		</div>
 		<?php
@@ -388,9 +396,10 @@ class Venomaps_Edit {
 						</label>
 					</div>
 				</div>
+			<hr>
+
 			</div>
 
-			<hr>
 
 			<?php
 			// --- CLUSTERS: impostazioni per-mappa ---

@@ -525,8 +525,14 @@ textarea.vmap-form-control {
   flex-direction: column;
   box-sizing: border-box;
 }
+.vmap-align-start{
+	align-items: start;
+}
 .vmap-align-center{
 	align-items: center;
+}
+.vmap-align-end{
+	align-items: end;
 }
 .vmap-flex-collapse{
 	flex-direction: row;
@@ -813,7 +819,14 @@ textarea.vmap-form-control {
 .vmap-response-message.active{
 	display: block;
 }
-
+.vmap-route-title,
+.vmap-route-color-field,
+.vmap-route-stops-select{
+	margin-right: 4px;
+}
+.vmap-route-stops-select{
+	width: 100%;
+}
 .vmap-route-stops-select label{
 	white-space: nowrap;
 	padding: 0.5rem;
@@ -821,9 +834,8 @@ textarea.vmap-form-control {
 }
 
 .vmap-route-row.invalid-route {
-    border: 2px solid red;
-    padding: 5px;
-    background-color: #fffbe6;
+	-webkit-box-shadow: 0 0 3px 0 #FF0000;
+	box-shadow: 0 0 3px 0 #FF0000;
 }
 
 .vmap-route-row .vmap-route-status.error-message {
@@ -837,6 +849,7 @@ textarea.vmap-form-control {
     gap: 0.5rem;
     margin-left: auto;
     white-space: nowrap;
+    line-height: 1;
 }
 .vmap-route-color-field label {
     font-size: 0.85rem;

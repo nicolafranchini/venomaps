@@ -51107,6 +51107,7 @@
   	const INFOBOX_EDITOR_ID = 'vmap-marker-infobox';
   	let infoboxEditorInitialized = false;
   	let infoboxSyncLocked = false;
+  	const routeTokenFields = new Map();
   	const defaultIcon = '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" width="30px" height="30px" fill="currentColor" viewBox="0 0 30 30" xml:space="preserve"><path fill="#ffffff" d="M15,0C8.1,0,2.5,5.5,2.5,12.3S8,23.9,15,30c7-6.1,12.5-10.9,12.5-17.7S21.9,0,15,0z"/><path fill="currentColor" d="M15,1C8.7,1,3.5,6.1,3.5,12.3S8.3,22.8,15,28.7c6.7-5.9,11.5-10.2,11.5-16.4S21.3,1,15,1z M15,17.2 c-2.5,0-4.6-2.1-4.6-4.6c0-2.5,2.1-4.6,4.6-4.6s4.6,2.1,4.6,4.6C19.6,15.1,17.5,17.2,15,17.2z"/></svg>';
 
   	function init() {
@@ -51131,7 +51132,7 @@
   	// NUOVA SEZIONE: VALIDAZIONE DEL FORM PRIMA DEL SALVATAGGIO
   	// =======================================================
   	function validateRoutesBeforeSave() {
-  		const allRouteRows = document.querySelectorAll('#vmap-routes-container .vmap-route-row');
+  		const allRouteRows = document.querySelectorAll('#vmap-routes-container .vmap-routes-list .vmap-route-row');
   		let allRoutesAreValid = true;
 
   		allRouteRows.forEach(row => {
@@ -51139,7 +51140,7 @@
   			const geometryInput = row.querySelector('.vmap-route-geometry');
   			const status = row.querySelector('.vmap-route-status');
 
-  			const stopsCount = stopsContainer ? stopsContainer.querySelectorAll('input[type="checkbox"]:checked').length : 0;
+  			const stopsCount = stopsContainer ? stopsContainer.querySelectorAll('input[name*="[stops][]"]').length : 0;
   			const hasGeometry = geometryInput && geometryInput.value.trim() !== '';
 
   			// Reset stile errore
@@ -51157,7 +51158,7 @@
   				allRoutesAreValid = false;
   				row.classList.add('invalid-route');
   				if (status) {
-  					status.textContent = 'ERROR: Please click "Preview" to generate the route before saving.';
+  					status.textContent = venomapsAdminVars.i18n.error_unsaved_route;
   					status.classList.add('error-message');
   				}
   			}
@@ -51173,7 +51174,6 @@
   				const routesAreValid = validateRoutesBeforeSave();
   				if (!routesAreValid) {
   					event.preventDefault(); // Blocca il salvataggio
-  					alert('There are incomplete routes. Please generate a preview for each route that has stops selected before saving the post.');
   					const firstError = document.querySelector('.invalid-route');
   					if (firstError) {
   						firstError.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -51770,6 +51770,203 @@
   	}
 
   	/**
+  	 * Legge i marker disponibili dal DOM (righe .vmap-marker-row).
+  	 * Garantisce label univoche per evitare ambiguità in FormTokenField.
+  	 * @returns {Array<{value:string,label:string}>}
+  	 */
+  	function getMarkerOptions() {
+  		const options = [];
+  		const usedLabels = new Map();
+
+  		document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row').forEach((row) => {
+  			const key = row.dataset.markerKey;
+  			if (key === undefined || key === null || key === '') return;
+
+  			const titleInput = row.querySelector('.vmap-modal-set-title');
+  			const rawLabel = (titleInput && titleInput.value.trim())
+  				? titleInput.value.trim()
+  				: `Marker #${parseInt(key, 10) + 1}`;
+
+  			const count = (usedLabels.get(rawLabel) || 0) + 1;
+  			usedLabels.set(rawLabel, count);
+  			const label = count > 1 ? `${rawLabel} (#${key})` : rawLabel;
+
+  			options.push({ value: String(key), label: label });
+  		});
+
+  		return options;
+  	}
+
+  	/**
+  	 * Monta un wp.components.FormTokenField sul contenitore stops di una route.
+  	 * I token memorizzano l'id del marker (value) e mostrano il nome (label).
+  	 * I valori vengono scritti negli input nascosti venomaps_routes[i][stops][].
+  	 */
+  	function mountRouteTokenField(routeRow) {
+
+  		if (!routeRow || routeRow.closest('#vmap-route-template')) return;
+  		const container = routeRow.querySelector('.vmap-route-stops-select');
+  		if (!container) return;
+  		const routeIndex = routeRow.dataset.index;
+  		if (routeIndex === undefined || routeIndex === '' || routeIndex === '__INDEX__') return;
+
+  		if (container.dataset.vmapTokenMounted === '1') return;
+
+  		const wpApi = window.wp;
+  		const element = wpApi && wpApi.element;
+  		const components = wpApi && wpApi.components;
+  		const FormTokenField = components && components.FormTokenField;
+
+  		if (!element || !components || !FormTokenField) {
+  			return;
+  		}
+
+  		let savedStops = [];
+  		try {
+  			const parsed = JSON.parse(container.dataset.stops || '[]');
+  			if (Array.isArray(parsed)) {
+  				savedStops = parsed
+  					.filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+  					.map((v) => String(v));
+  			}
+  		} catch (e) {
+  			savedStops = [];
+  		}
+
+  		const allOptions = getMarkerOptions();
+  		const valueToLabel = new Map();
+  		const labelToValue = new Map();
+  		const normalizedLabelToValue = new Map();
+
+  		allOptions.forEach((opt) => {
+  			valueToLabel.set(opt.value, opt.label);
+  			labelToValue.set(opt.label, opt.value);
+  			normalizedLabelToValue.set(opt.label.trim().toLowerCase(), opt.value);
+  		});
+
+  		const initialIds = savedStops.filter((id) => valueToLabel.has(id));
+  		const suggestions = allOptions.map((opt) => opt.label);
+  		const nameBase = `venomaps_routes[${routeIndex}][stops][]`;
+
+  		const RouteTokenField = function () {
+  			const [selectedIds, setSelectedIds] = element.useState(initialIds);
+  			const [invalidNotice, setInvalidNotice] = element.useState('');
+
+  			const tokenLabels = selectedIds
+  				.map((id) => valueToLabel.get(id))
+  				.filter(Boolean);
+
+  			const handleChange = function (tokens) {
+  				const nextIds = [];
+  				const seen = new Set();
+  				let hasInvalid = false;
+
+  				tokens.forEach((token) => {
+  					const raw = typeof token === 'string' ? token : (token && token.value);
+  					if (typeof raw !== 'string') return;
+
+  					const id = labelToValue.get(raw) ?? normalizedLabelToValue.get(raw.trim().toLowerCase());
+  					if (id !== undefined) {
+  						if (!seen.has(id)) {
+  							seen.add(id);
+  							nextIds.push(id);
+  						}
+  					} else {
+  						hasInvalid = true;
+  					}
+  				});
+
+  				setInvalidNotice(hasInvalid ? venomapsAdminVars.i18n.select_marker : '');
+  				setSelectedIds(nextIds);
+  				container.dataset.stops = JSON.stringify(nextIds);
+  			};
+
+  			return element.createElement(
+  				element.Fragment,
+  				null,
+  				element.createElement(FormTokenField, {
+  					label: '',
+  					value: tokenLabels,
+  					suggestions: suggestions,
+  					// placeholder: venomapsAdminVars.i18n.start_typing,
+  					help: venomapsAdminVars.i18n.start_typing_marker,
+  					onChange: handleChange,
+  					onInputChange: function () {
+  						if (invalidNotice) setInvalidNotice('');
+  					}
+  				}),
+  				invalidNotice
+  					? element.createElement(
+  						'p',
+  						{ style: { color: '#b32d2e', margin: '4px 0 0', fontSize: '12px' } },
+  						invalidNotice
+  					)
+  					: null,
+  				selectedIds.map((id) =>
+  					element.createElement('input', {
+  						key: id,
+  						type: 'hidden',
+  						name: nameBase,
+  						value: id
+  					})
+  				)
+  			);
+  		};
+
+  		let root = null;
+  		try {
+  			if (typeof element.createRoot === 'function') {
+  				root = element.createRoot(container);
+  				root.render(element.createElement(RouteTokenField));
+  			} else if (typeof element.render === 'function') {
+  				element.render(element.createElement(RouteTokenField), container);
+  			} else {
+  				throw new Error('React mount API non disponibile');
+  			}
+  		} catch (err) {
+  			console.log('[VenoMaps] FormTokenField mount failed:', err);
+  			container.innerHTML = '<span style="color:#c0392b;">FormTokenField not avaioable with this WordPress version.</span>';
+  			return;
+  		}
+
+  		container.dataset.vmapTokenMounted = '1';
+  		routeTokenFields.set(routeIndex, { root: root, container: container, routeRow: routeRow });
+  	}
+
+  	/**
+  	 * Ricarica le token field montate (chiamato quando la lista marker cambia).
+  	 */
+  	function refreshRouteTokenFields() {
+  		const wpElement = window.wp && window.wp.element;
+
+  		routeTokenFields.forEach((entry, routeIndex) => {
+  			const { root, container, routeRow } = entry;
+
+  			if (!container || !container.isConnected) {
+  				try {
+  					if (root) root.unmount();
+  				} catch (e) { /* ignore */ }
+  				routeTokenFields.delete(routeIndex);
+  				return;
+  			}
+
+  			try {
+  				if (root) {
+  					root.unmount();
+  				} else if (wpElement && typeof wpElement.unmountComponentAtNode === 'function') {
+  					wpElement.unmountComponentAtNode(container);
+  				}
+  			} catch (e) {
+  				// ignore
+  			}
+
+  			container.dataset.vmapTokenMounted = '0';
+  			container.innerHTML = '';
+  			mountRouteTokenField(routeRow);
+  		});
+  	}
+
+  	/**
   	 * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
   	 * Allineati alla palette usata sul frontend (src/venomaps.js).
   	 */
@@ -51856,7 +52053,7 @@
   	}
 
   	function initRouteColorPickers() {
-  		document.querySelectorAll('#vmap-routes-container .vmap-route-row').forEach(mountRouteColorPicker);
+  		document.querySelectorAll('.vmap-routes-list .vmap-route-row').forEach(mountRouteColorPicker);
   	}
 
   	function reIndexMarkers() {
@@ -52024,7 +52221,6 @@
   			
   			set_data.value = JSON.stringify(currentData);
 
-  			updateAllRouteSelects();
   			syncPreviewMarkers();
   		}
 
@@ -52034,49 +52230,7 @@
   	}
 
   	function updateAllRouteSelects() {
-  		const allMarkerRows = document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row');
-  		const allRouteStopsContainers = document.querySelectorAll('#vmap-routes-container .vmap-route-stops-select');
-
-  		if (allRouteStopsContainers.length === 0) return;
-
-  		// 1. Raccogli i dati di tutti i marker disponibili
-  		const markerOptions = [];
-  		allMarkerRows.forEach(row => {
-  			const key = row.dataset.markerKey;
-  			const titleInput = row.querySelector('.vmap-modal-set-title');
-  			const title = titleInput && titleInput.value ? titleInput.value : `Marker #${parseInt(key, 10) + 1}`;
-  			markerOptions.push({ value: key, text: title });
-  		});
-
-  		// 2. Itera su ogni contenitore di checkbox (per ogni rotta) e aggiornalo
-  		allRouteStopsContainers.forEach(container => {
-  			// Salva i valori attualmente selezionati
-  			const checkedValues = Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(cb => cb.value);
-  			
-  			// Svuota il contenitore
-  			container.innerHTML = '';
-
-  			// Ricostruisci la lista di checkbox
-  			const parentRow = container.closest('.vmap-route-row');
-  			const routeIndex = parentRow ? parentRow.dataset.index : '0';
-
-  			markerOptions.forEach(opt => {
-  				const label = document.createElement('label');
-  				const checkbox = document.createElement('input');
-  				
-  				checkbox.type = 'checkbox';
-  				checkbox.value = opt.value;
-  				checkbox.name = `venomaps_routes[${routeIndex}][stops][]`;
-
-  				if (checkedValues.includes(opt.value)) {
-  					checkbox.checked = true;
-  				}
-
-  				label.appendChild(checkbox);
-  				label.appendChild(document.createTextNode(` ${opt.text}`));
-  				container.appendChild(label);
-  			});
-  		});
+  		refreshRouteTokenFields();
   	}
 
   	function initRoutesUI() {
@@ -52095,9 +52249,8 @@
   				const routeRow = previewBtn.closest('.vmap-route-row');
   				const stopsContainer = routeRow.querySelector('.vmap-route-stops-select');
   				
-  				const selectedCheckboxes = stopsContainer.querySelectorAll('input[type="checkbox"]:checked');
-  				const selectedMarkerIndexes = Array.from(selectedCheckboxes).map(cb => cb.value);
-
+  				const selectedInputs = stopsContainer.querySelectorAll('input[name*="[stops][]"]');
+  				const selectedMarkerIndexes = Array.from(selectedInputs).map(inp => inp.value);
   				if (selectedMarkerIndexes.length < 2) {
   					alert('Please select at least two stops.');
   					previewBtn.disabled = false;
@@ -52131,7 +52284,6 @@
   					.filter(coord => coord !== null);
 
   				if (orderedCoords.length < 2) {
-  					alert('The selected stops do not have valid coordinates. Please check each selected marker.');
   					previewBtn.disabled = false;
   					previewBtn.textContent = 'Preview';
   					return;
@@ -52158,7 +52310,6 @@
   					}
   				} catch (error) {
   					console.error('AJAX Error:', error);
-  					alert('An error occurred while fetching the route.');
   				} finally {
   					previewBtn.disabled = false;
   					previewBtn.textContent = 'Preview';
@@ -52198,6 +52349,16 @@
   					strongEl.textContent = strongEl.textContent.replace('#__NUM__', `#${newNum}`);
   				}
 
+  				const stopsEl = newRow.querySelector('.vmap-route-stops-select');
+  				if (stopsEl) {
+  					stopsEl.dataset.vmapTokenMounted = '0';
+  					stopsEl.dataset.stops = '[]';
+  					stopsEl.innerHTML = '';
+  				}
+
+  				const titleInput = newRow.querySelector('.vmap-route-title');
+  				if (titleInput) titleInput.name = `venomaps_routes[${nextIndex}][title]`;
+
   				const geometryInput = newRow.querySelector('.vmap-route-geometry');
   				if (geometryInput) geometryInput.name = `venomaps_routes[${nextIndex}][geometry]`;
 
@@ -52205,11 +52366,16 @@
   				if (colorInput) colorInput.name = `venomaps_routes[${nextIndex}][color]`;
 
   				list.appendChild(newRow);
-  				updateAllRouteSelects();
+  				mountRouteTokenField(newRow);
   				mountRouteColorPicker(newRow);
   			}
   		});
   	}
+
+  	// Monta le token field sulle route già presenti (renderizzate da PHP)
+  	document.querySelectorAll('.vmap-routes-list .vmap-route-row').forEach((row) => {
+  		mountRouteTokenField(row);
+  	});
 
   	function drawRoutePreviews(routes, targetRow) {
   		if (!previewRouteLayer || !preview_map) return;
@@ -52266,7 +52432,7 @@
   				geomInput.value = JSON.stringify(activeGeometry);
   			}
   			const status = targetRow.querySelector('.vmap-route-status');
-  			if (status) status.textContent = 'Route selected. Click an alternative to change.';
+  			if (status) status.textContent = venomapsAdminVars.i18n.route_selected;
   		}
 
   		// Adattamento vista senza crash se markersSource è vuoto
@@ -52479,7 +52645,7 @@
   			try {
   				data = JSON.parse(rawData);
   			} catch (e) {
-  				console.error('Export CSV: errore nel parsing JSON del marker.', e);
+  				console.error('Export CSV: error parsing marker JSON.', e);
   				return;
   			}
   			if (data && typeof data === 'object') {
