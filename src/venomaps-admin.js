@@ -55,6 +55,9 @@ const VenomapsAdmin = function(){
 	const referrerPolicy = document.referrerPolicy || 'strict-origin-when-cross-origin';
 	let sourcesettings = { referrerPolicy };
 	let rowdata = {};
+	let markersCurrentPage = 1;
+	let markersPageSize = 10;
+	let markersTotalPages = 1;
 	const colorPaletteInstances = new WeakMap();
 	const colorPickerInstances = new WeakMap();
 	const INFOBOX_EDITOR_ID = 'vmap-marker-infobox';
@@ -65,6 +68,7 @@ const VenomapsAdmin = function(){
 	function init() {
 		initModal();
 		initRows();
+		initMarkersPagination();
 		loadGeolocator();
 		loadPreviewMap();
 		initSettingsPage();
@@ -682,7 +686,7 @@ const VenomapsAdmin = function(){
 						featuresExist = true;
 					}
 				} catch (e) {
-					console.error(`Riga #${index}: ERRORE nel parsare la geometria salvata.`, e);
+					console.error(`Riga #${index}: ERROR parsing saved geometry.`, e);
 				}
 			}
 		});
@@ -713,6 +717,108 @@ const VenomapsAdmin = function(){
 		// Aggiorna selettori rotte e mappa
 		updateAllRouteSelects();
 		syncPreviewMarkers();
+		renderMarkersPagination();
+	}
+
+	function initMarkersPagination() {
+		const list = document.querySelector('.vmap-markers-list');
+		if (!list) return;
+		markersPageSize = parseInt(list.dataset.pageSize, 10) || 10;
+		markersTotalPages = parseInt(list.dataset.totalPages, 10) || 1;
+		markersCurrentPage = 1;
+
+		const pagination = document.querySelector('.vmaps-tablenav-pages');
+		const perPageSelect = document.querySelector('.vmap-markers-per-page');
+
+		if (pagination) {
+			pagination.addEventListener('click', function(e) {
+				const btn = e.target.closest('button[data-action]');
+				if (!btn) return;
+				if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+
+				switch (btn.dataset.action) {
+					case 'first': goToMarkersPage(1); break;
+					case 'prev':  goToMarkersPage(markersCurrentPage - 1); break;
+					case 'next':  goToMarkersPage(markersCurrentPage + 1); break;
+					case 'last':  goToMarkersPage(markersTotalPages); break;
+				}
+			});
+		}
+
+		if (perPageSelect) {
+			perPageSelect.addEventListener('change', function() {
+				const val = this.value;
+				markersPageSize = val === '-1' ? 99999 : (parseInt(val, 10) || 10);
+				list.dataset.pageSize = markersPageSize;
+				markersCurrentPage = 1;
+				renderMarkersPagination();
+			});
+		}
+
+		renderMarkersPagination();
+	}
+
+	function goToMarkersPage(page) {
+		markersCurrentPage = Math.max(1, Math.min(page, markersTotalPages));
+		renderMarkersPagination();
+	}
+
+	function renderMarkersPagination() {
+		const list = document.querySelector('.vmap-markers-list');
+		if (!list) return;
+
+		const rows = list.querySelectorAll('.vmap-marker-row');
+		const pagination = document.querySelector('.vmaps-tablenav-pages');
+		const perPageSelect = document.querySelector('.vmap-markers-per-page');
+
+		const pageSize = markersPageSize >= 99999 ? rows.length : markersPageSize;
+		markersTotalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+		markersCurrentPage = Math.max(1, Math.min(markersCurrentPage, markersTotalPages));
+		list.dataset.totalPages = markersTotalPages;
+
+		// Solo visivo: i name dei textarea restano invariati, nessun marker perso al salvataggio.
+		const start = (markersCurrentPage - 1) * pageSize;
+		const end = start + pageSize;
+		rows.forEach((row, i) => {
+			row.style.display = (i >= start && i < end) ? '' : 'none';
+		});
+
+		if (!pagination) return;
+
+		// Il select "per page" resta SEMPRE visibile (altrimenti l'utente non può
+		// tornare a un numero inferiore dopo aver scelto "All").
+		if (markersTotalPages <= 1) {
+			const linksContainer = pagination.querySelector('.pagination-links');
+			if (linksContainer) linksContainer.style.display = 'none';
+			return;
+		}
+		pagination.style.display = '';
+		const linksContainer = pagination.querySelector('.pagination-links');
+		if (linksContainer) linksContainer.style.display = '';
+
+		// Aggiorna testo "X of Y"
+		const pagingText = pagination.querySelector('.tablenav-paging-text');
+		const totalPagesEl = pagination.querySelector('.total-pages');
+		if (pagingText) pagingText.textContent = `${markersCurrentPage} of `;
+		if (totalPagesEl) totalPagesEl.textContent = markersTotalPages;
+
+		// Stati disabled / classe .disabled (stile WP nativo)
+		const toggle = (selector, disabled) => {
+			const el = linksContainer.querySelector(selector);
+			if (!el) return;
+			el.disabled = disabled;
+			el.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+			if (disabled) el.classList.add('disabled'); else el.classList.remove('disabled');
+		};
+
+		toggle('[data-action="first"]', markersCurrentPage <= 1);
+		toggle('[data-action="prev"]',  markersCurrentPage <= 1);
+		toggle('[data-action="next"]',  markersCurrentPage >= markersTotalPages);
+		toggle('[data-action="last"]',  markersCurrentPage >= markersTotalPages);
+
+		if (perPageSelect) {
+			perPageSelect.value = markersPageSize >= 99999 ? '-1' : markersPageSize;
+		}
 	}
 
 	function initRows(){
@@ -1177,6 +1283,7 @@ const VenomapsAdmin = function(){
 
 		updateAllRouteSelects();
 		syncPreviewMarkers();
+		renderMarkersPagination();
 	}
 
 	/**
@@ -1755,6 +1862,8 @@ const VenomapsAdmin = function(){
 			row_container.append(clone);
 			initRow(clone); // Inizializza i listener sulla nuova riga
 			reIndexMarkers(); // Sistema gli indici per includere la nuova riga
+			// Mostra l'ultima pagina così il nuovo marker è visibile
+			goToMarkersPage(markersTotalPages);
 
 		});
 	}

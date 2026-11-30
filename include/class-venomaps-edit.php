@@ -435,9 +435,14 @@ class Venomaps_Edit {
 		if ( empty( $output_settings ) ) {
 			$output_settings = array( $merged_global_defaults );
 		}
-		?>
 
-<div class="vmap-wrap-rows">
+		$vmap_page_size = absint( apply_filters( 'venomaps_markers_page_size', 10 ) );
+		$vmap_marker_count = count( $output_settings );
+		$vmap_total_pages = max( 1, (int) ceil( $vmap_marker_count / $vmap_page_size ) );
+		$vmap_show_pagination = $vmap_marker_count > 0;
+		?>
+<div class="vmap-markers-list" data-page-size="<?php echo esc_attr( $vmap_page_size ); ?>" data-total-pages="<?php echo esc_attr( $vmap_total_pages ); ?>">
+	<div class="vmap-wrap-rows">
 		<?php
 		foreach ( $output_settings as $index => $setting ) {
 			$key = $index + 1;
@@ -467,6 +472,46 @@ class Venomaps_Edit {
 			<?php
 		}
 		?>
+</div>
+		<?php
+		if ( $vmap_show_pagination ) :
+			?>
+<div class="tablenav">
+	<div class="vmaps-tablenav-pages tablenav-pages">
+		<div class="alignleft">
+			<select id="vmap-markers-per-page" name="venomaps_markers_per_page" class="vmap-markers-per-page" data-default="<?php echo esc_attr( $vmap_page_size ); ?>">
+				<option value="10"<?php selected( $vmap_page_size, 10 ); ?>>10</option>
+				<option value="25"<?php selected( $vmap_page_size, 25 ); ?>>25</option>
+				<option value="50"<?php selected( $vmap_page_size, 50 ); ?>>50</option>
+				<option value="100"<?php selected( $vmap_page_size, 100 ); ?>>100</option>
+				<option value="-1"><?php esc_html_e( 'All', 'venomaps' ); ?></option>
+			</select>
+			<span><?php esc_html_e( 'Markers per page', 'venomaps' ); ?></span>
+		</div>
+		<div class="alignright">
+			<span class="displaying-num">
+			<?php
+			printf(
+				/* translators: %s: Number of markers. */
+				esc_html( _n( '%s marker', '%s markers', $vmap_marker_count, 'venomaps' ) ),
+				esc_html( number_format_i18n( $vmap_marker_count ) )
+			);
+			?>
+			</span>
+			<span class="pagination-links">
+				<button type="button" class="vmaps-tablenav-pages-navspan button disabled" data-action="first" aria-disabled="true" aria-hidden="true"><span class="screen-reader-text"><?php esc_html_e( 'First page', 'venomaps' ); ?></span><span aria-hidden="true">«</span></button>
+				<button type="button" class="vmaps-tablenav-pages-navspan button disabled" data-action="prev" aria-disabled="true" aria-hidden="true"><span class="screen-reader-text"><?php esc_html_e( 'Previous page', 'venomaps' ); ?></span><span aria-hidden="true">‹</span></button>
+				<span class="screen-reader-text"><?php esc_html_e( 'Current Page', 'venomaps' ); ?></span>
+				<span id="vmap-table-paging" class="paging-input">
+					<span class="tablenav-paging-text">1 of </span><span class="total-pages"><?php echo esc_attr( $vmap_total_pages ); ?></span>
+				</span>
+				<button type="button" class="next-page button" data-action="next"><span class="screen-reader-text"><?php esc_html_e( 'Next page', 'venomaps' ); ?></span><span aria-hidden="true">›</span></button>
+				<button type="button" class="last-page button" data-action="last"><span class="screen-reader-text"><?php esc_html_e( 'Last page', 'venomaps' ); ?></span><span aria-hidden="true">»</span></button>
+			</span>
+		</div>
+	</div>
+</div>
+<?php endif; ?>
 </div>
 		<?php
 		// Recupera le impostazioni globali.

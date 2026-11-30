@@ -105,6 +105,7 @@ Default maps data provided by: OpenStreetMap [ODbL](https://www.openstreetmap.or
 * New: Customizable World Countries map
 * New: Customizable World Dots Grid
 * New: Customizable World Dots Hexagonal Grid
+* New: Paginated Markers list inside map editor
 
 = 2.2.3 =
 * New: Export markers CSV from the Markers metabox to re-import into other maps/CPT

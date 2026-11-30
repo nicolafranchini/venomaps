@@ -859,3 +859,10 @@ textarea.vmap-form-control {
 	padding: 0;
 	margin: 0;
 }
+.tablenav .vmaps-tablenav-pages select.vmap-markers-per-page{
+	float: none;
+}
+.vmaps-tablenav-pages{
+	padding: 1em 0;
+	width: 100%;
+}
