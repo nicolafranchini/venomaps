@@ -352,19 +352,20 @@ class Venomaps_Edit {
 				'diamond'  => __( 'Diamond', 'venomaps' ),
 				'hexagon'  => __( 'Hexagon', 'venomaps' ),
 				'cross'    => __( 'Cross', 'venomaps' ),
+				'star'    => __( 'Star', 'venomaps' ),
 			);
 			?>
 			<div class="wpol-form-group" id="vmap-vector-settings" style="<?php echo ! $is_vector_style && empty( $vector_pattern ) ? 'display:none;' : ''; ?>">
 				<strong><?php esc_html_e( 'Customize Map', 'venomaps' ); ?></strong>
 				<div class="vmap-flex vmap-flex-collapse">
 					<div class="wpol-form-group vmap-vector-field-land_color">
-						<label><?php esc_html_e( 'Land color', 'venomaps' ); ?></label>
+						<label><?php esc_html_e( 'Land', 'venomaps' ); ?></label>
 						<div class="vmap-color-picker" data-field="venomaps_vector_land_color" data-default-color="<?php echo esc_attr( $default_color ); ?>"></div>
 						<input type="hidden" name="venomaps_vector_land_color" value="<?php echo esc_attr( ( '' !== $vector_land_color ) ? $vector_land_color : $default_color ); ?>">
 					</div>
 
 					<div class="wpol-form-group vmap-vector-field-background_color">
-						<label><?php esc_html_e( 'Background color', 'venomaps' ); ?></label>
+						<label><?php esc_html_e( 'Background', 'venomaps' ); ?></label>
 						<div class="vmap-color-picker" data-field="venomaps_vector_background_color" data-default-color="<?php echo esc_attr( $default_bg ); ?>"></div>
 						<input type="hidden" name="venomaps_vector_background_color" value="<?php echo esc_attr( ( '' !== $vector_background_color ) ? $vector_background_color : $default_bg ); ?>">
 					</div>
@@ -410,13 +411,13 @@ class Venomaps_Edit {
 				<strong><?php esc_html_e( 'Clusters', 'venomaps' ); ?></strong>
 				<div class="vmap-flex vmap-flex-collapse">
 					<div class="wpol-form-group vmap-vector-field-cluster_bg">
-						<label><?php esc_html_e( 'Clusters background', 'venomaps' ); ?></label>
+						<label><?php esc_html_e( 'Background', 'venomaps' ); ?></label>
 						<div class="vmap-color-picker" data-field="venomaps_cluster_bg" data-default-color="<?php echo esc_attr( $default_cluster_bg ); ?>"></div>
 						<input type="hidden" name="venomaps_cluster_bg" value="<?php echo esc_attr( '' !== $cluster_bg ? $cluster_bg : $default_cluster_bg ); ?>">
 					</div>
 
 					<div class="wpol-form-group vmap-vector-field-cluster_color">
-						<label><?php esc_html_e( 'Clusters color', 'venomaps' ); ?></label>
+						<label><?php esc_html_e( 'Color', 'venomaps' ); ?></label>
 						<div class="vmap-color-picker" data-field="venomaps_cluster_color" data-default-color="<?php echo esc_attr( $default_cluster_color ); ?>"></div>
 						<input type="hidden" name="venomaps_cluster_color" value="<?php echo esc_attr( '' !== $cluster_color ? $cluster_color : $default_cluster_color ); ?>">
 					</div>

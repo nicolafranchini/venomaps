@@ -24,46 +24,864 @@ var venomaps = (function () {
   }
 
   /**
-   * @module ol/CollectionEventType
+   * @module ol/ImageState
    */
 
   /**
-   * @enum {string}
+   * @enum {number}
    */
-  var CollectionEventType = {
-    /**
-     * Triggered when an item is added to the collection.
-     * @event module:ol/Collection.CollectionEvent#add
-     * @api
-     */
-    ADD: 'add',
-    /**
-     * Triggered when an item is removed from the collection.
-     * @event module:ol/Collection.CollectionEvent#remove
-     * @api
-     */
-    REMOVE: 'remove',
-  };
+  var ImageState = {
+    IDLE: 0,
+    LOADING: 1,
+    LOADED: 2,
+    ERROR: 3};
 
   /**
-   * @module ol/ObjectEventType
+   * @module ol/has
+   */
+
+  const ua =
+    typeof navigator !== 'undefined' && typeof navigator.userAgent !== 'undefined'
+      ? navigator.userAgent.toLowerCase()
+      : '';
+
+  /**
+   * User agent string says we are dealing with Safari as browser.
+   * @type {boolean}
+   */
+  const SAFARI = ua.includes('safari') && !ua.includes('chrom');
+
+  /**
+   * https://bugs.webkit.org/show_bug.cgi?id=237906
+   * @type {boolean}
+   */
+  SAFARI &&
+    (ua.includes('version/15.4') ||
+      /cpu (os|iphone os) 15_4 like mac os x/.test(ua));
+
+  /**
+   * User agent string says we are dealing with a WebKit engine.
+   * @type {boolean}
+   */
+  const WEBKIT = ua.includes('webkit') && !ua.includes('edge');
+
+  /**
+   * User agent string says we are dealing with a Mac as platform.
+   * @type {boolean}
+   */
+  const MAC = ua.includes('macintosh');
+
+  /**
+   * The ratio between physical pixels and device-independent pixels
+   * (dips) on the device (`window.devicePixelRatio`).
+   * @const
+   * @type {number}
+   * @api
+   */
+  const DEVICE_PIXEL_RATIO =
+    typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
+
+  /**
+   * The execution context is a worker with OffscreenCanvas available.
+   * @const
+   * @type {boolean}
+   */
+  const WORKER_OFFSCREEN_CANVAS =
+    typeof WorkerGlobalScope !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined' &&
+    self instanceof WorkerGlobalScope; //eslint-disable-line
+
+  /**
+   * Image.prototype.decode() is supported.
+   * @type {boolean}
+   */
+  const IMAGE_DECODE =
+    typeof Image !== 'undefined' && Image.prototype.decode;
+
+  /**
+   * @type {boolean}
+   */
+  const PASSIVE_EVENT_LISTENERS = (function () {
+    let passive = false;
+    try {
+      const options = Object.defineProperty({}, 'passive', {
+        get: function () {
+          passive = true;
+        },
+      });
+
+      // @ts-ignore Ignore invalid event type '_'
+      window.addEventListener('_', null, options);
+      // @ts-ignore Ignore invalid event type '_'
+      window.removeEventListener('_', null, options);
+    } catch {
+      // passive not supported
+    }
+    return passive;
+  })();
+
+  /**
+   * @module ol/dom
    */
 
   /**
-   * @enum {string}
+   * @typedef {Object} ImageAttributes
+   * @property {string|null} [crossOrigin] Cross origin.
+   * @property {ReferrerPolicy} [referrerPolicy]  Referrer policy.
    */
-  var ObjectEventType = {
-    /**
-     * Triggered when a property is changed.
-     * @event module:ol/Object.ObjectEvent#propertychange
-     * @api
-     */
-    PROPERTYCHANGE: 'propertychange',
-  };
+
+  //FIXME Move this function to the canvas module
+  /**
+   * Create an html canvas element and returns its 2d context.
+   * @param {number} [width] Canvas width.
+   * @param {number} [height] Canvas height.
+   * @param {Array<HTMLCanvasElement|OffscreenCanvas>} [canvasPool] Canvas pool to take existing canvas from.
+   * @param {CanvasRenderingContext2DSettings} [settings] CanvasRenderingContext2DSettings
+   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} The context.
+   */
+  function createCanvasContext2D(width, height, canvasPool, settings) {
+    /** @type {HTMLCanvasElement|OffscreenCanvas} */
+    let canvas;
+    if (canvasPool && canvasPool.length) {
+      canvas = /** @type {HTMLCanvasElement} */ (canvasPool.shift());
+    } else if (WORKER_OFFSCREEN_CANVAS) {
+      canvas = new (class extends OffscreenCanvas {
+        style = {};
+      })(width ?? 300, height ?? 150);
+    } else {
+      canvas = document.createElement('canvas');
+    }
+    if (width) {
+      canvas.width = width;
+    }
+    if (height) {
+      canvas.height = height;
+    }
+    return /** @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} */ (
+      canvas.getContext('2d', settings)
+    );
+  }
 
   /**
-   * @typedef {'propertychange'} Types
+   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D}
    */
+  let sharedCanvasContext;
+
+  /**
+   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} Shared canvas context.
+   */
+  function getSharedCanvasContext2D() {
+    if (!sharedCanvasContext) {
+      sharedCanvasContext = createCanvasContext2D(1, 1);
+    }
+    return sharedCanvasContext;
+  }
+
+  /**
+   * Releases canvas memory to avoid exceeding memory limits in Safari.
+   * See https://pqina.nl/blog/total-canvas-memory-use-exceeds-the-maximum-limit/
+   * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context Context.
+   */
+  function releaseCanvas(context) {
+    const canvas = context.canvas;
+    canvas.width = 1;
+    canvas.height = 1;
+    context.clearRect(0, 0, 1, 1);
+  }
+
+  /**
+   * Get the current computed width for the given element including margin,
+   * padding and border.
+   * Equivalent to jQuery's `$(el).outerWidth(true)`.
+   * @param {!HTMLElement} element Element.
+   * @return {number} The width.
+   */
+  function outerWidth(element) {
+    let width = element.offsetWidth;
+    const style = getComputedStyle(element);
+    width += parseInt(style.marginLeft, 10) + parseInt(style.marginRight, 10);
+
+    return width;
+  }
+
+  /**
+   * Get the current computed height for the given element including margin,
+   * padding and border.
+   * Equivalent to jQuery's `$(el).outerHeight(true)`.
+   * @param {!HTMLElement} element Element.
+   * @return {number} The height.
+   */
+  function outerHeight(element) {
+    let height = element.offsetHeight;
+    const style = getComputedStyle(element);
+    height += parseInt(style.marginTop, 10) + parseInt(style.marginBottom, 10);
+
+    return height;
+  }
+
+  /**
+   * @param {Node} newNode Node to replace old node
+   * @param {Node} oldNode The node to be replaced
+   */
+  function replaceNode(newNode, oldNode) {
+    const parent = oldNode.parentNode;
+    if (parent) {
+      parent.replaceChild(newNode, oldNode);
+    }
+  }
+
+  /**
+   * @param {Node} node The node to remove the children from.
+   */
+  function removeChildren(node) {
+    while (node.lastChild) {
+      node.lastChild.remove();
+    }
+  }
+
+  /**
+   * Transform the children of a parent node so they match the
+   * provided list of children.  This function aims to efficiently
+   * remove, add, and reorder child nodes while maintaining a simple
+   * implementation (it is not guaranteed to minimize DOM operations).
+   * @param {Node} node The parent node whose children need reworking.
+   * @param {Array<Node>} children The desired children.
+   */
+  function replaceChildren(node, children) {
+    const oldChildren = node.childNodes;
+
+    for (let i = 0; true; ++i) {
+      const oldChild = oldChildren[i];
+      const newChild = children[i];
+
+      // check if our work is done
+      if (!oldChild && !newChild) {
+        break;
+      }
+
+      // check if children match
+      if (oldChild === newChild) {
+        continue;
+      }
+
+      // check if a new child needs to be added
+      if (!oldChild) {
+        node.appendChild(newChild);
+        continue;
+      }
+
+      // check if an old child needs to be removed
+      if (!newChild) {
+        node.removeChild(oldChild);
+        --i;
+        continue;
+      }
+
+      // reorder
+      node.insertBefore(newChild, oldChild);
+    }
+  }
+
+  /**
+   * Creates a minimal structure that mocks a DIV to be used by the composite and
+   * layer renderer in a worker environment
+   * @return {HTMLDivElement} mocked DIV
+   */
+  function createMockDiv() {
+    const mockedDiv = new Proxy(
+      {
+        /**
+         * @type {Array<HTMLElement>}
+         */
+        childNodes: [],
+        /**
+         * @param {HTMLElement} node html node.
+         * @return {HTMLElement} html node.
+         */
+        appendChild: function (node) {
+          this.childNodes.push(node);
+          return node;
+        },
+        /**
+         * dummy function, as this structure is not supposed to have a parent.
+         */
+        remove: function () {},
+        /**
+         * @param {HTMLElement} node html node.
+         * @return {HTMLElement} html node.
+         */
+        removeChild: function (node) {
+          const index = this.childNodes.indexOf(node);
+          if (index === -1) {
+            throw new Error('Node to remove was not found');
+          }
+          this.childNodes.splice(index, 1);
+          return node;
+        },
+        /**
+         * @param {HTMLElement} newNode new html node.
+         * @param {HTMLElement} referenceNode reference html node.
+         * @return {HTMLElement} new html node.
+         */
+        insertBefore: function (newNode, referenceNode) {
+          const index = this.childNodes.indexOf(referenceNode);
+          if (index === -1) {
+            throw new Error('Reference node not found');
+          }
+          this.childNodes.splice(index, 0, newNode);
+          return newNode;
+        },
+        style: {},
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop === 'firstElementChild') {
+            return target.childNodes.length > 0 ? target.childNodes[0] : null;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    return /** @type {HTMLDivElement} */ (/** @type {*} */ (mockedDiv));
+  }
+
+  /***
+   * @param {*} obj The object to check.
+   * @return {obj is (HTMLCanvasElement | OffscreenCanvas)} The object is a canvas.
+   */
+  function isCanvas(obj) {
+    return (
+      (typeof HTMLCanvasElement !== 'undefined' &&
+        obj instanceof HTMLCanvasElement) ||
+      (typeof OffscreenCanvas !== 'undefined' && obj instanceof OffscreenCanvas)
+    );
+  }
+
+  /**
+   * @module ol/math
+   */
+
+  /**
+   * Takes a number and clamps it to within the provided bounds.
+   * @param {number} value The input number.
+   * @param {number} min The minimum value to return.
+   * @param {number} max The maximum value to return.
+   * @return {number} The input number if it is within bounds, or the nearest
+   *     number within the bounds.
+   */
+  function clamp(value, min, max) {
+    return Math.min(Math.max(value, min), max);
+  }
+
+  /**
+   * Returns the square of the closest distance between the point (x, y) and the
+   * line segment (x1, y1) to (x2, y2).
+   * @param {number} x X.
+   * @param {number} y Y.
+   * @param {number} x1 X1.
+   * @param {number} y1 Y1.
+   * @param {number} x2 X2.
+   * @param {number} y2 Y2.
+   * @return {number} Squared distance.
+   */
+  function squaredSegmentDistance(x, y, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    if (dx !== 0 || dy !== 0) {
+      const t = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy);
+      if (t > 1) {
+        x1 = x2;
+        y1 = y2;
+      } else if (t > 0) {
+        x1 += dx * t;
+        y1 += dy * t;
+      }
+    }
+    return squaredDistance(x, y, x1, y1);
+  }
+
+  /**
+   * Returns the square of the distance between the points (x1, y1) and (x2, y2).
+   * @param {number} x1 X1.
+   * @param {number} y1 Y1.
+   * @param {number} x2 X2.
+   * @param {number} y2 Y2.
+   * @return {number} Squared distance.
+   */
+  function squaredDistance(x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    return dx * dx + dy * dy;
+  }
+
+  /**
+   * Solves system of linear equations using Gaussian elimination method.
+   *
+   * @param {Array<Array<number>>} mat Augmented matrix (n x n + 1 column)
+   *                                     in row-major order.
+   * @return {Array<number>|null} The resulting vector.
+   */
+  function solveLinearSystem(mat) {
+    const n = mat.length;
+
+    for (let i = 0; i < n; i++) {
+      // Find max in the i-th column (ignoring i - 1 first rows)
+      let maxRow = i;
+      let maxEl = Math.abs(mat[i][i]);
+      for (let r = i + 1; r < n; r++) {
+        const absValue = Math.abs(mat[r][i]);
+        if (absValue > maxEl) {
+          maxEl = absValue;
+          maxRow = r;
+        }
+      }
+
+      if (maxEl === 0) {
+        return null; // matrix is singular
+      }
+
+      // Swap max row with i-th (current) row
+      const tmp = mat[maxRow];
+      mat[maxRow] = mat[i];
+      mat[i] = tmp;
+
+      // Subtract the i-th row to make all the remaining rows 0 in the i-th column
+      for (let j = i + 1; j < n; j++) {
+        const coef = -mat[j][i] / mat[i][i];
+        for (let k = i; k < n + 1; k++) {
+          if (i == k) {
+            mat[j][k] = 0;
+          } else {
+            mat[j][k] += coef * mat[i][k];
+          }
+        }
+      }
+    }
+
+    // Solve Ax=b for upper triangular matrix A (mat)
+    const x = new Array(n);
+    for (let l = n - 1; l >= 0; l--) {
+      x[l] = mat[l][n] / mat[l][l];
+      for (let m = l - 1; m >= 0; m--) {
+        mat[m][n] -= mat[m][l] * x[l];
+      }
+    }
+    return x;
+  }
+
+  /**
+   * Converts radians to to degrees.
+   *
+   * @param {number} angleInRadians Angle in radians.
+   * @return {number} Angle in degrees.
+   */
+  function toDegrees(angleInRadians) {
+    return (angleInRadians * 180) / Math.PI;
+  }
+
+  /**
+   * Converts degrees to radians.
+   *
+   * @param {number} angleInDegrees Angle in degrees.
+   * @return {number} Angle in radians.
+   */
+  function toRadians(angleInDegrees) {
+    return (angleInDegrees * Math.PI) / 180;
+  }
+
+  /**
+   * Returns the modulo of a / b, depending on the sign of b.
+   *
+   * @param {number} a Dividend.
+   * @param {number} b Divisor.
+   * @return {number} Modulo.
+   */
+  function modulo(a, b) {
+    const r = a % b;
+    return r * b < 0 ? r + b : r;
+  }
+
+  /**
+   * Calculates the linearly interpolated value of x between a and b.
+   *
+   * @param {number} a Number
+   * @param {number} b Number
+   * @param {number} x Value to be interpolated.
+   * @return {number} Interpolated value.
+   */
+  function lerp(a, b, x) {
+    return a + x * (b - a);
+  }
+
+  /**
+   * Returns a number with a limited number of decimal digits.
+   * @param {number} n The input number.
+   * @param {number} decimals The maximum number of decimal digits.
+   * @return {number} The input number with a limited number of decimal digits.
+   */
+  function toFixed(n, decimals) {
+    const factor = Math.pow(10, decimals);
+    return Math.round(n * factor) / factor;
+  }
+
+  /**
+   * Rounds a number to the next smaller integer considering only the given number
+   * of decimal digits (with rounding on the final digit).
+   * @param {number} n The input number.
+   * @param {number} decimals The maximum number of decimal digits.
+   * @return {number} The next smaller integer.
+   */
+  function floor(n, decimals) {
+    return Math.floor(toFixed(n, decimals));
+  }
+
+  /**
+   * Rounds a number to the next bigger integer considering only the given number
+   * of decimal digits (with rounding on the final digit).
+   * @param {number} n The input number.
+   * @param {number} decimals The maximum number of decimal digits.
+   * @return {number} The next bigger integer.
+   */
+  function ceil(n, decimals) {
+    return Math.ceil(toFixed(n, decimals));
+  }
+
+  /**
+   * Wraps a number between some minimum and maximum values.
+   * @param {number} n The number to wrap.
+   * @param {number} min The minimum of the range (inclusive).
+   * @param {number} max The maximum of the range (exclusive).
+   * @return {number} The wrapped number.
+   */
+  function wrap(n, min, max) {
+    if (n >= min && n < max) {
+      return n;
+    }
+    const range = max - min;
+    return ((((n - min) % range) + range) % range) + min;
+  }
+
+  /**
+   * @module ol/color
+   */
+
+  /**
+   * A color represented as a short array [red, green, blue, alpha].
+   * red, green, and blue should be integers in the range 0..255 inclusive.
+   * alpha should be a float in the range 0..1 inclusive. If no alpha value is
+   * given then `1` will be used.
+   * @typedef {Array<number>} Color
+   * @api
+   */
+
+  /**
+   * Color to indicate that no color should be rendered. This is meant to be used for per-reference
+   * comparisons only.
+   * @type {Color}
+   */
+  const NO_COLOR = [NaN, NaN, NaN, 0];
+
+  /**
+   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|undefined}
+   */
+  let colorParseContext;
+  /**
+   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} The color parse context
+   */
+  function getColorParseContext() {
+    if (!colorParseContext) {
+      colorParseContext = createCanvasContext2D(1, 1, undefined, {
+        willReadFrequently: true,
+        desynchronized: true,
+      });
+    }
+    return colorParseContext;
+  }
+
+  const rgbModernRegEx =
+    /^rgba?\(\s*(\d+%?)\s+(\d+%?)\s+(\d+%?)(?:\s*\/\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
+  const rgbLegacyAbsoluteRegEx =
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
+  const rgbLegacyPercentageRegEx =
+    /^rgba?\(\s*(\d+%)\s*,\s*(\d+%)\s*,\s*(\d+%)(?:\s*,\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
+  const hexRegEx = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+
+  /**
+   * @param {string} s Color component as number or percentage.
+   * @param {number} divider Divider for percentage.
+   * @return {number} Color component.
+   */
+  function toColorComponent(s, divider) {
+    return s.endsWith('%')
+      ? Number(s.substring(0, s.length - 1)) / divider
+      : Number(s);
+  }
+
+  /**
+   * @param {string} color Color string.
+   */
+  function throwInvalidColor(color) {
+    throw new Error('failed to parse "' + color + '" as color');
+  }
+
+  /**
+   * @param {string} color Color string.
+   * @return {Color} RGBa color array.
+   */
+  function parseRgba(color) {
+    // Fast lane for rgb(a) colors
+    if (color.toLowerCase().startsWith('rgb')) {
+      const rgb =
+        color.match(rgbLegacyAbsoluteRegEx) ||
+        color.match(rgbModernRegEx) ||
+        color.match(rgbLegacyPercentageRegEx);
+      if (rgb) {
+        const alpha = rgb[4];
+        const rgbDivider = 100 / 255;
+        return [
+          clamp((toColorComponent(rgb[1], rgbDivider) + 0.5) | 0, 0, 255),
+          clamp((toColorComponent(rgb[2], rgbDivider) + 0.5) | 0, 0, 255),
+          clamp((toColorComponent(rgb[3], rgbDivider) + 0.5) | 0, 0, 255),
+          alpha !== undefined ? clamp(toColorComponent(alpha, 100), 0, 1) : 1,
+        ];
+      }
+      throwInvalidColor(color);
+    }
+    // Fast lane for hex colors (also with alpha)
+    if (color.startsWith('#')) {
+      if (hexRegEx.test(color)) {
+        const hex = color.substring(1);
+        const step = hex.length <= 4 ? 1 : 2;
+        const colorFromHex = [0, 0, 0, 255];
+        for (let i = 0, ii = hex.length; i < ii; i += step) {
+          let colorComponent = parseInt(hex.substring(i, i + step), 16);
+          if (step === 1) {
+            colorComponent += colorComponent << 4;
+          }
+          colorFromHex[i / step] = colorComponent;
+        }
+        colorFromHex[3] = colorFromHex[3] / 255;
+        return colorFromHex;
+      }
+      throwInvalidColor(color);
+    }
+    // Use canvas color serialization to parse the color into hex or rgba
+    // See https://www.w3.org/TR/2021/SPSD-2dcontext-20210128/#serialization-of-a-color
+    const context = getColorParseContext();
+    context.fillStyle = '#abcdef';
+    let invalidCheckFillStyle = context.fillStyle;
+    context.fillStyle = color;
+    if (context.fillStyle === invalidCheckFillStyle) {
+      context.fillStyle = '#fedcba';
+      invalidCheckFillStyle = context.fillStyle;
+      context.fillStyle = color;
+      if (context.fillStyle === invalidCheckFillStyle) {
+        throwInvalidColor(color);
+      }
+    }
+    const colorString = context.fillStyle;
+    if (colorString.startsWith('#') || colorString.startsWith('rgba')) {
+      return parseRgba(colorString);
+    }
+    context.clearRect(0, 0, 1, 1);
+    context.fillRect(0, 0, 1, 1);
+    const colorFromImage = Array.from(context.getImageData(0, 0, 1, 1).data);
+    colorFromImage[3] = toFixed(colorFromImage[3] / 255, 3);
+    return colorFromImage;
+  }
+
+  /**
+   * Return the color as an rgba string.
+   * @param {Color|string} color Color.
+   * @return {string} Rgba string.
+   * @api
+   */
+  function asString(color) {
+    if (typeof color === 'string') {
+      return color;
+    }
+    return toString$1(color);
+  }
+
+  /**
+   * @type {number}
+   */
+  const MAX_CACHE_SIZE = 1024;
+
+  /**
+   * We maintain a small cache of parsed strings.  Whenever the cache grows too large,
+   * we delete an arbitrary set of the entries.
+   *
+   * @type {Object<string, Color>}
+   */
+  const cache$1 = {};
+
+  /**
+   * @type {number}
+   */
+  let cacheSize = 0;
+
+  /**
+   * @param {Color} color A color that may or may not have an alpha channel.
+   * @return {Color} The input color with an alpha channel.  If the input color has
+   * an alpha channel, the input color will be returned unchanged.  Otherwise, a new
+   * array will be returned with the input color and an alpha channel of 1.
+   */
+  function withAlpha(color) {
+    if (color.length === 4) {
+      return color;
+    }
+    const output = color.slice();
+    output[3] = 1;
+    return output;
+  }
+
+  // The functions b1, b2, a1, a2, rgbaToLcha and lchaToRgba below are adapted from
+  // https://stackoverflow.com/a/67219995/2389327
+
+  /**
+   * @param {number} v Input value.
+   * @return {number} Output value.
+   */
+  function b1(v) {
+    return v > 0.0031308 ? Math.pow(v, 1 / 2.4) * 269.025 - 14.025 : v * 3294.6;
+  }
+
+  /**
+   * @param {number} v Input value.
+   * @return {number} Output value.
+   */
+  function b2(v) {
+    return v > 0.2068965 ? Math.pow(v, 3) : (v - 4 / 29) * (108 / 841);
+  }
+
+  /**
+   * @param {number} v Input value.
+   * @return {number} Output value.
+   */
+  function a1(v) {
+    return v > 10.314724 ? Math.pow((v + 14.025) / 269.025, 2.4) : v / 3294.6;
+  }
+
+  /**
+   * @param {number} v Input value.
+   * @return {number} Output value.
+   */
+  function a2(v) {
+    return v > 0.0088564 ? Math.pow(v, 1 / 3) : v / (108 / 841) + 4 / 29;
+  }
+
+  /**
+   * @param {Color} color RGBA color.
+   * @return {Color} LCHuv color with alpha.
+   */
+  function rgbaToLcha(color) {
+    const r = a1(color[0]);
+    const g = a1(color[1]);
+    const b = a1(color[2]);
+    const y = a2(r * 0.222488403 + g * 0.716873169 + b * 0.06060791);
+    const l = 500 * (a2(r * 0.452247074 + g * 0.399439023 + b * 0.148375274) - y);
+    const q = 200 * (y - a2(r * 0.016863605 + g * 0.117638439 + b * 0.865350722));
+    const h = Math.atan2(q, l) * (180 / Math.PI);
+    return [
+      116 * y - 16,
+      Math.sqrt(l * l + q * q),
+      h < 0 ? h + 360 : h,
+      color[3],
+    ];
+  }
+
+  /**
+   * @param {Color} color LCHuv color with alpha.
+   * @return {Color} RGBA color.
+   */
+  function lchaToRgba(color) {
+    const l = (color[0] + 16) / 116;
+    const c = color[1];
+    const h = (color[2] * Math.PI) / 180;
+    const y = b2(l);
+    const x = b2(l + (c / 500) * Math.cos(h));
+    const z = b2(l - (c / 200) * Math.sin(h));
+    const r = b1(x * 3.021973625 - y * 1.617392459 - z * 0.404875592);
+    const g = b1(x * -0.943766287 + y * 1.916279586 + z * 0.027607165);
+    const b = b1(x * 0.069407491 - y * 0.22898585 + z * 1.159737864);
+    return [
+      clamp((r + 0.5) | 0, 0, 255),
+      clamp((g + 0.5) | 0, 0, 255),
+      clamp((b + 0.5) | 0, 0, 255),
+      color[3],
+    ];
+  }
+
+  /**
+   * @param {string} s String.
+   * @return {Color} Color.
+   */
+  function fromString$1(s) {
+    if (s === 'none') {
+      return NO_COLOR;
+    }
+    if (cache$1.hasOwnProperty(s)) {
+      return cache$1[s];
+    }
+    if (cacheSize >= MAX_CACHE_SIZE) {
+      let i = 0;
+      for (const key in cache$1) {
+        if ((i++ & 3) === 0) {
+          delete cache$1[key];
+          --cacheSize;
+        }
+      }
+    }
+
+    const color = parseRgba(s);
+    if (color.length !== 4) {
+      throwInvalidColor(s);
+    }
+    for (const c of color) {
+      if (isNaN(c)) {
+        throwInvalidColor(s);
+      }
+    }
+    cache$1[s] = color;
+    ++cacheSize;
+    return color;
+  }
+
+  /**
+   * Return the color as an array. This function maintains a cache of calculated
+   * arrays which means the result should not be modified.
+   * @param {Color|string} color Color.
+   * @return {Color} Color.
+   * @api
+   */
+  function asArray(color) {
+    if (Array.isArray(color)) {
+      return color;
+    }
+    return fromString$1(color);
+  }
+
+  /**
+   * @param {Color} color Color.
+   * @return {string} String.
+   */
+  function toString$1(color) {
+    let r = color[0];
+    if (r != (r | 0)) {
+      r = (r + 0.5) | 0;
+    }
+    let g = color[1];
+    if (g != (g | 0)) {
+      g = (g + 0.5) | 0;
+    }
+    let b = color[2];
+    if (b != (b | 0)) {
+      b = (b + 0.5) | 0;
+    }
+    const a = color[3] === undefined ? 1 : Math.round(color[3] * 1000) / 1000;
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
 
   /**
    * @module ol/obj
@@ -857,6 +1675,751 @@ var venomaps = (function () {
   }
 
   /**
+   * @module ol/Image
+   */
+
+  /**
+   * @param {import('./DataTile.js').ImageLike} image Image element.
+   * @param {function():any} loadHandler Load callback function.
+   * @param {function():any} errorHandler Error callback function.
+   * @return {function():void} Callback to stop listening.
+   */
+  function listenImage(image, loadHandler, errorHandler) {
+    const img = /** @type {HTMLImageElement} */ (image);
+    let listening = true;
+    let decoding = false;
+    let loaded = false;
+
+    const listenerKeys = [
+      listenOnce(img, EventType.LOAD, function () {
+        loaded = true;
+        if (!decoding) {
+          loadHandler();
+        }
+      }),
+    ];
+
+    if (img.src && IMAGE_DECODE) {
+      decoding = true;
+      img
+        .decode()
+        .then(function () {
+          if (listening) {
+            loadHandler();
+          }
+        })
+        .catch(function (error) {
+          if (listening) {
+            if (loaded) {
+              loadHandler();
+            } else {
+              errorHandler();
+            }
+          }
+        });
+    } else {
+      listenerKeys.push(listenOnce(img, EventType.ERROR, errorHandler));
+    }
+
+    return function unlisten() {
+      listening = false;
+      listenerKeys.forEach(unlistenByKey);
+    };
+  }
+
+  /**
+   * Loads an image.
+   * @param {HTMLImageElement} image Image, not yet loaded.
+   * @param {string} [src] `src` attribute of the image. Optional, not required if already present.
+   * @return {Promise<HTMLImageElement>} Promise resolving to an `HTMLImageElement`.
+   * @api
+   */
+  function load(image, src) {
+    return new Promise((resolve, reject) => {
+      function handleLoad() {
+        unlisten();
+        resolve(image);
+      }
+      function handleError() {
+        unlisten();
+        reject(new Error('Image load error'));
+      }
+      function unlisten() {
+        image.removeEventListener('load', handleLoad);
+        image.removeEventListener('error', handleError);
+      }
+      image.addEventListener('load', handleLoad);
+      image.addEventListener('error', handleError);
+    });
+  }
+
+  /**
+   * @param {HTMLImageElement} image Image, not yet loaded.
+   * @param {string} [src] `src` attribute of the image. Optional, not required if already present.
+   * @return {Promise<HTMLImageElement>} Promise resolving to an `HTMLImageElement`.
+   */
+  function decodeFallback(image, src) {
+    if (src) {
+      image.src = src;
+    }
+    return image.src && IMAGE_DECODE
+      ? new Promise((resolve, reject) =>
+          image
+            .decode()
+            .then(() => resolve(image))
+            .catch((e) =>
+              image.complete && image.width ? resolve(image) : reject(e),
+            ),
+        )
+      : load(image);
+  }
+
+  /**
+   * @module ol/style/IconImageCache
+   */
+
+  /**
+   * @classdesc
+   * Singleton class. Available through {@link module:ol/style/IconImageCache.shared}.
+   */
+  class IconImageCache {
+    constructor() {
+      /**
+       * @type {!Object<string, import("./IconImage.js").default>}
+       * @private
+       */
+      this.cache_ = {};
+
+      /**
+       * @type {!Object<string, CanvasPattern|null>}
+       * @private
+       */
+      this.patternCache_ = {};
+
+      /**
+       * @type {number}
+       * @private
+       */
+      this.cacheSize_ = 0;
+
+      /**
+       * @type {number}
+       * @private
+       */
+      this.maxCacheSize_ = 1024;
+    }
+
+    /**
+     * FIXME empty description for jsdoc
+     */
+    clear() {
+      this.cache_ = {};
+      this.patternCache_ = {};
+      this.cacheSize_ = 0;
+    }
+
+    /**
+     * @return {boolean} Can expire cache.
+     */
+    canExpireCache() {
+      return this.cacheSize_ > this.maxCacheSize_;
+    }
+
+    /**
+     * FIXME empty description for jsdoc
+     */
+    expire() {
+      if (this.canExpireCache()) {
+        let i = 0;
+        for (const key in this.cache_) {
+          const iconImage = this.cache_[key];
+          if ((i++ & 3) === 0 && !iconImage.hasListener()) {
+            delete this.cache_[key];
+            delete this.patternCache_[key];
+            --this.cacheSize_;
+          }
+        }
+      }
+    }
+
+    /**
+     * @param {string} src Src.
+     * @param {import("../color.js").Color|string|null} color Color.
+     * @return {import("./IconImage.js").default|null} Icon image.
+     */
+    get(src, color) {
+      const key = getCacheKey$1(src, color);
+
+      const icon = key in this.cache_ ? this.cache_[key] : null;
+      return icon;
+    }
+
+    /**
+     * @param {string} src Src.
+     * @param {import("../color.js").Color|string|null} color Color.
+     * @return {CanvasPattern|null} Icon image.
+     */
+    getPattern(src, color) {
+      const key = getCacheKey$1(src, color);
+      return key in this.patternCache_ ? this.patternCache_[key] : null;
+    }
+
+    /**
+     * @param {string} src Src.
+     * @param {import("../color.js").Color|string|null} color Color.
+     * @param {import("./IconImage.js").default|null} iconImage Icon image.
+     * @param {boolean} [pattern] Also cache a `'repeat'` pattern with this `iconImage`.
+     */
+    set(src, color, iconImage, pattern) {
+      const key = getCacheKey$1(src, color);
+      const update = key in this.cache_;
+      if (iconImage) {
+        this.cache_[key] = iconImage;
+      }
+      if (pattern && iconImage) {
+        if (iconImage.getImageState() === ImageState.IDLE) {
+          iconImage.load();
+        }
+        if (iconImage.getImageState() === ImageState.LOADING) {
+          iconImage.ready().then(() => {
+            const patternFill = getSharedCanvasContext2D().createPattern(
+              iconImage.getImage(1),
+              'repeat',
+            );
+            if (patternFill) {
+              this.patternCache_[key] = patternFill;
+            }
+          });
+        } else {
+          const patternFill = getSharedCanvasContext2D().createPattern(
+            iconImage.getImage(1),
+            'repeat',
+          );
+          if (patternFill) {
+            this.patternCache_[key] = patternFill;
+          }
+        }
+      }
+      if (!update) {
+        ++this.cacheSize_;
+      }
+    }
+
+    /**
+     * Set the cache size of the icon cache. Default is `1024`. Change this value when
+     * your map uses more than 1024 different icon images and you are not caching icon
+     * styles on the application level.
+     * @param {number} maxCacheSize Cache max size.
+     * @api
+     */
+    setSize(maxCacheSize) {
+      this.maxCacheSize_ = maxCacheSize;
+      this.expire();
+    }
+  }
+
+  /**
+   * @param {string} src Src.
+   * @param {import("../color.js").Color|string|null} color Color.
+   * @return {string} Cache key.
+   */
+  function getCacheKey$1(src, color) {
+    const colorString = color ? asArray(color) : 'null';
+    return src + ':' + colorString;
+  }
+
+  /**
+   * The {@link module:ol/style/IconImageCache~IconImageCache} for
+   * {@link module:ol/style/Icon~Icon} images.
+   * @api
+   */
+  const shared = new IconImageCache();
+
+  /**
+   * @module ol/style/IconImage
+   */
+
+
+  /**
+   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|null}
+   */
+  let taintedTestContext = null;
+
+  class IconImage extends Target {
+    /**
+     * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null} image Image.
+     * @param {string|undefined} src Src.
+     * @param {import('../dom.js').ImageAttributes} imageAttributes Image attributes options.
+     * @param {import("../ImageState.js").default|undefined} imageState Image state.
+     * @param {import("../color.js").Color|string|null} color Color.
+     */
+    constructor(image, src, imageAttributes, imageState, color) {
+      super();
+
+      /**
+       * @private
+       * @type {HTMLImageElement|OffscreenCanvas|HTMLCanvasElement|ImageBitmap|null}
+       */
+      this.hitDetectionImage_ = null;
+
+      /**
+       * @private
+       * @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null}
+       */
+      this.image_ = image;
+
+      /**
+       * @private
+       * @type {string|null}
+       */
+      this.crossOrigin_ = imageAttributes?.crossOrigin ?? null;
+
+      /**
+       * @private
+       * @type {ReferrerPolicy|undefined}
+       */
+      this.referrerPolicy_ = imageAttributes?.referrerPolicy;
+
+      /**
+       * @private
+       * @type {Object<number, HTMLCanvasElement|OffscreenCanvas>}
+       */
+      this.canvas_ = {};
+
+      /**
+       * @private
+       * @type {import("../color.js").Color|string|null}
+       */
+      this.color_ = color;
+
+      /**
+       * @private
+       * @type {import("../ImageState.js").default}
+       */
+      this.imageState_ = imageState === undefined ? ImageState.IDLE : imageState;
+
+      /**
+       * @private
+       * @type {import("../size.js").Size|null}
+       */
+      this.size_ =
+        image && image.width && image.height ? [image.width, image.height] : null;
+
+      /**
+       * @private
+       * @type {string|undefined}
+       */
+      this.src_ = src;
+
+      /**
+       * @private
+       */
+      this.tainted_;
+
+      /**
+       * @private
+       * @type {Promise<void>|null}
+       */
+      this.ready_ = null;
+    }
+
+    /**
+     * @private
+     */
+    initializeImage_() {
+      this.image_ = new Image();
+      if (this.crossOrigin_ !== null) {
+        this.image_.crossOrigin = this.crossOrigin_;
+      }
+      if (this.referrerPolicy_ !== undefined) {
+        this.image_.referrerPolicy = this.referrerPolicy_;
+      }
+    }
+
+    /**
+     * @private
+     * @return {boolean} The image canvas is tainted.
+     */
+    isTainted_() {
+      if (this.tainted_ === undefined && this.imageState_ === ImageState.LOADED) {
+        const image = this.image_;
+        if (!image) {
+          return false;
+        }
+        if (!taintedTestContext) {
+          taintedTestContext = createCanvasContext2D(1, 1, undefined, {
+            willReadFrequently: true,
+          });
+        }
+        taintedTestContext.drawImage(
+          /** @type {CanvasImageSource} */ (image),
+          0,
+          0,
+        );
+        try {
+          taintedTestContext.getImageData(0, 0, 1, 1);
+          this.tainted_ = false;
+        } catch {
+          taintedTestContext = null;
+          this.tainted_ = true;
+        }
+      }
+      return this.tainted_ === true;
+    }
+
+    /**
+     * @private
+     */
+    dispatchChangeEvent_() {
+      this.dispatchEvent(EventType.CHANGE);
+    }
+
+    /**
+     * @private
+     */
+    handleImageError_() {
+      this.imageState_ = ImageState.ERROR;
+      this.dispatchChangeEvent_();
+    }
+
+    /**
+     * @private
+     */
+    handleImageLoad_() {
+      this.imageState_ = ImageState.LOADED;
+      const image = this.image_;
+      if (image && 'width' in image && 'height' in image) {
+        this.size_ = [image.width, image.height];
+      }
+      this.dispatchChangeEvent_();
+    }
+
+    /**
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image or Canvas element or image bitmap.
+     */
+    getImage(pixelRatio) {
+      if (!this.image_) {
+        this.initializeImage_();
+      }
+      this.replaceColor_(pixelRatio);
+      const image = this.image_;
+      return this.canvas_[pixelRatio]
+        ? this.canvas_[pixelRatio]
+        : /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
+            image
+          );
+    }
+
+    /**
+     * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} image Image.
+     */
+    setImage(image) {
+      this.image_ = image;
+    }
+
+    /**
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {number} Image or Canvas element.
+     */
+    getPixelRatio(pixelRatio) {
+      this.replaceColor_(pixelRatio);
+      return this.canvas_[pixelRatio] ? pixelRatio : 1;
+    }
+
+    /**
+     * @return {import("../ImageState.js").default} Image state.
+     */
+    getImageState() {
+      return this.imageState_;
+    }
+
+    /**
+     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image element.
+     */
+    getHitDetectionImage() {
+      if (!this.image_) {
+        this.initializeImage_();
+      }
+      if (!this.hitDetectionImage_) {
+        if (this.isTainted_()) {
+          const size = this.size_;
+          if (!size) {
+            return /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
+              this.image_
+            );
+          }
+          const width = size[0];
+          const height = size[1];
+          const context = createCanvasContext2D(width, height);
+          context.fillRect(0, 0, width, height);
+          this.hitDetectionImage_ = context.canvas;
+        } else {
+          this.hitDetectionImage_ = this.image_;
+        }
+      }
+      return /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
+        this.hitDetectionImage_
+      );
+    }
+
+    /**
+     * Get the size of the icon (in pixels).
+     * @return {import("../size.js").Size|null} Image size.
+     */
+    getSize() {
+      return this.size_;
+    }
+
+    /**
+     * @return {string|undefined} Image src.
+     */
+    getSrc() {
+      return this.src_;
+    }
+
+    /**
+     * Load not yet loaded URI.
+     */
+    load() {
+      if (this.imageState_ !== ImageState.IDLE) {
+        return;
+      }
+      if (!this.image_) {
+        this.initializeImage_();
+      }
+
+      this.imageState_ = ImageState.LOADING;
+      try {
+        if (this.src_ !== undefined) {
+          /** @type {HTMLImageElement} */ (this.image_).src = this.src_;
+        }
+      } catch {
+        this.handleImageError_();
+      }
+      if (this.image_ instanceof HTMLImageElement) {
+        decodeFallback(this.image_, this.src_)
+          .then((image) => {
+            this.image_ = image;
+            this.handleImageLoad_();
+          })
+          .catch(this.handleImageError_.bind(this));
+      }
+    }
+
+    /**
+     * @param {number} pixelRatio Pixel ratio.
+     * @private
+     */
+    replaceColor_(pixelRatio) {
+      if (
+        !this.color_ ||
+        this.canvas_[pixelRatio] ||
+        this.imageState_ !== ImageState.LOADED
+      ) {
+        return;
+      }
+
+      const image = this.image_;
+      if (!image) {
+        return;
+      }
+      const ctx = createCanvasContext2D(
+        Math.ceil(image.width * pixelRatio),
+        Math.ceil(image.height * pixelRatio),
+      );
+      const canvas = ctx.canvas;
+
+      ctx.scale(pixelRatio, pixelRatio);
+      ctx.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0);
+
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = asString(this.color_);
+      ctx.fillRect(0, 0, canvas.width / pixelRatio, canvas.height / pixelRatio);
+
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0);
+
+      this.canvas_[pixelRatio] = canvas;
+    }
+
+    /**
+     * @return {Promise<void>} Promise that resolves when the image is loaded.
+     */
+    ready() {
+      if (!this.ready_) {
+        this.ready_ = new Promise((resolve) => {
+          if (
+            this.imageState_ === ImageState.LOADED ||
+            this.imageState_ === ImageState.ERROR
+          ) {
+            resolve();
+          } else {
+            const onChange = () => {
+              if (
+                this.imageState_ === ImageState.LOADED ||
+                this.imageState_ === ImageState.ERROR
+              ) {
+                this.removeEventListener(EventType.CHANGE, onChange);
+                resolve();
+              }
+            };
+            this.addEventListener(EventType.CHANGE, onChange);
+          }
+        });
+      }
+      return this.ready_;
+    }
+  }
+
+  /**
+   * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null} image Image.
+   * @param {string|undefined} src Src.
+   * @param {import('../dom.js').ImageAttributes} imageAttributes Image attributes options.
+   * @param {import("../ImageState.js").default|undefined} imageState Image state.
+   * @param {import("../color.js").Color|string|null} color Color.
+   * @param {boolean} [pattern] Also cache a `repeat` pattern with the icon image.
+   * @return {IconImage} Icon image.
+   */
+  function get$3(image, src, imageAttributes, imageState, color, pattern) {
+    let iconImage =
+      src === undefined ? undefined : shared.get(src, color);
+    if (!iconImage) {
+      iconImage = new IconImage(
+        image,
+        image && 'src' in image ? image.src || undefined : src,
+        imageAttributes,
+        imageState,
+        color,
+      );
+      if (src !== undefined) {
+        shared.set(src, color, iconImage, pattern);
+      }
+    }
+    if (
+      pattern &&
+      iconImage &&
+      src !== undefined &&
+      !shared.getPattern(src, color)
+    ) {
+      shared.set(src, color, iconImage, pattern);
+    }
+    return iconImage;
+  }
+
+  /**
+   * @module ol/colorlike
+   */
+
+  /**
+   * @typedef {Object} PatternDescriptor
+   * @property {string} src Pattern image URL
+   * @property {import("./color.js").Color|string} [color] Color to tint the pattern with.
+   * @property {import("./size.js").Size} [size] Size of the desired slice from the pattern image.
+   * Use this together with `offset` when the pattern image is a sprite sheet.
+   * @property {import("./size.js").Size} [offset] Offset of the desired slice from the pattern image.
+   * Use this together with `size` when the pattern image is a sprite sheet.
+   */
+
+  /**
+   * A type accepted by CanvasRenderingContext2D.fillStyle
+   * or CanvasRenderingContext2D.strokeStyle.
+   * Represents a color, [CanvasPattern](https://developer.mozilla.org/en-US/docs/Web/API/CanvasPattern),
+   * or [CanvasGradient](https://developer.mozilla.org/en-US/docs/Web/API/CanvasGradient). The origin for
+   * patterns and gradients as fill style is an increment of 512 css pixels from map coordinate
+   * `[0, 0]`. For seamless repeat patterns, width and height of the pattern image
+   * must be a factor of two (2, 4, 8, ..., 512).
+   *
+   * @typedef {string|CanvasPattern|CanvasGradient} ColorLike
+   * @api
+   */
+
+  /**
+   * @param {import("./color.js").Color|ColorLike|PatternDescriptor|null} color Color.
+   * @return {ColorLike|null} The color as an {@link ol/colorlike~ColorLike}.
+   * @api
+   */
+  function asColorLike(color) {
+    if (!color) {
+      return null;
+    }
+    if (Array.isArray(color)) {
+      return toString$1(color);
+    }
+    if (typeof color === 'object' && 'src' in color) {
+      return asCanvasPattern(color);
+    }
+    return color;
+  }
+
+  /**
+   * @param {PatternDescriptor} pattern Pattern descriptor.
+   * @return {CanvasPattern|null} Canvas pattern or null if the pattern referenced in the
+   * PatternDescriptor was not found in the icon image cache.
+   */
+  function asCanvasPattern(pattern) {
+    if (!pattern.offset || !pattern.size) {
+      return shared.getPattern(pattern.src, pattern.color ?? null);
+    }
+
+    const cacheKey = pattern.src + ':' + pattern.offset;
+
+    const canvasPattern = shared.getPattern(cacheKey, pattern.color ?? null);
+    if (canvasPattern) {
+      return canvasPattern;
+    }
+
+    const iconImage = shared.get(pattern.src, null);
+    if (!iconImage || iconImage.getImageState() !== ImageState.LOADED) {
+      return null;
+    }
+    const patternCanvasContext = createCanvasContext2D(
+      pattern.size[0],
+      pattern.size[1],
+    );
+    patternCanvasContext.drawImage(
+      iconImage.getImage(1),
+      pattern.offset[0],
+      pattern.offset[1],
+      pattern.size[0],
+      pattern.size[1],
+      0,
+      0,
+      pattern.size[0],
+      pattern.size[1],
+    );
+    get$3(
+      patternCanvasContext.canvas,
+      cacheKey,
+      {},
+      ImageState.LOADED,
+      pattern.color ?? null,
+      true,
+    );
+    return shared.getPattern(cacheKey, pattern.color ?? null);
+  }
+
+  /**
+   * @module ol/ObjectEventType
+   */
+
+  /**
+   * @enum {string}
+   */
+  var ObjectEventType = {
+    /**
+     * Triggered when a property is changed.
+     * @event module:ol/Object.ObjectEvent#propertychange
+     * @api
+     */
+    PROPERTYCHANGE: 'propertychange',
+  };
+
+  /**
+   * @typedef {'propertychange'} Types
+   */
+
+  /**
    * @module ol/Observable
    */
 
@@ -1321,6 +2884,4128 @@ var venomaps = (function () {
   }
 
   /**
+   * @module ol/css
+   */
+
+  /**
+   * @typedef {Object} FontParameters
+   * @property {string} style Style.
+   * @property {string} variant Variant.
+   * @property {string} weight Weight.
+   * @property {string} size Size.
+   * @property {string} lineHeight LineHeight.
+   * @property {string} family Family.
+   * @property {Array<string>} families Families.
+   */
+
+  /**
+   * The CSS class for hidden feature.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_HIDDEN = 'ol-hidden';
+
+  /**
+   * The CSS class that we'll give the DOM elements to have them selectable.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_SELECTABLE = 'ol-selectable';
+
+  /**
+   * The CSS class that we'll give the DOM elements to have them unselectable.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_UNSELECTABLE = 'ol-unselectable';
+
+  /**
+   * The CSS class for unsupported feature.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_UNSUPPORTED = 'ol-unsupported';
+
+  /**
+   * The CSS class for controls.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_CONTROL = 'ol-control';
+
+  /**
+   * The CSS class that we'll give the DOM elements that are collapsed, i.e.
+   * to those elements which usually can be expanded.
+   *
+   * @const
+   * @type {string}
+   */
+  const CLASS_COLLAPSED = 'ol-collapsed';
+
+  /**
+   * From https://stackoverflow.com/questions/10135697/regex-to-parse-any-css-font
+   * @type {RegExp}
+   */
+  const fontRegEx = new RegExp(
+    [
+      '^\\s*(?=(?:(?:[-a-z]+\\s*){0,2}(italic|oblique))?)',
+      '(?=(?:(?:[-a-z]+\\s*){0,2}(small-caps))?)',
+      '(?=(?:(?:[-a-z]+\\s*){0,2}(bold(?:er)?|lighter|[1-9]00 ))?)',
+      '(?:(?:normal|\\1|\\2|\\3)\\s*){0,3}((?:xx?-)?',
+      '(?:small|large)|medium|smaller|larger|[\\.\\d]+(?:\\%|in|[cem]m|ex|p[ctx]))',
+      '(?:\\s*\\/\\s*(normal|[\\.\\d]+(?:\\%|in|[cem]m|ex|p[ctx])?))',
+      '?\\s*([-,\\"\\\'\\sa-z0-9]+?)\\s*$',
+    ].join(''),
+    'i',
+  );
+  /** @type {Array<'style'|'variant'|'weight'|'size'|'lineHeight'|'family'>} */
+  const fontRegExMatchIndex = [
+    'style',
+    'variant',
+    'weight',
+    'size',
+    'lineHeight',
+    'family',
+  ];
+
+  /** @type {Object<string|number, number>} */
+  const fontWeights = {
+    normal: 400,
+    bold: 700,
+  };
+
+  /**
+   * Get the list of font families from a font spec.  Note that this doesn't work
+   * for font families that have commas in them.
+   * @param {string} fontSpec The CSS font property.
+   * @return {FontParameters|null} The font parameters (or null if the input spec is invalid).
+   */
+  const getFontParameters = function (fontSpec) {
+    const match = fontSpec.match(fontRegEx);
+    if (!match) {
+      return null;
+    }
+    const style = /** @type {FontParameters} */ ({
+      lineHeight: 'normal',
+      size: '1.2em',
+      style: 'normal',
+      weight: '400',
+      variant: 'normal',
+    });
+    for (let i = 0, ii = fontRegExMatchIndex.length; i < ii; ++i) {
+      const value = match[i + 1];
+      if (value !== undefined) {
+        style[fontRegExMatchIndex[i]] =
+          typeof value === 'string' ? value.trim() : value;
+      }
+    }
+    if (isNaN(Number(style.weight)) && style.weight in fontWeights) {
+      style.weight = fontWeights[style.weight];
+    }
+    style.families = style.family
+      .split(/,\s?/)
+      .map((f) => f.trim().replace(/^['"]|['"]$/g, ''));
+    return style;
+  };
+
+  /**
+   * @module ol/render/canvas
+   */
+
+  /**
+   * @typedef {'Circle' | 'Image' | 'LineString' | 'Polygon' | 'Text' | 'Default'} BuilderType
+   */
+
+  /**
+   * @typedef {Object} FillState
+   * @property {import("../colorlike.js").ColorLike} fillStyle FillStyle.
+   */
+
+  /**
+   * @typedef Label
+   * @property {number} width Width.
+   * @property {number} height Height.
+   * @property {Array<*>} contextInstructions ContextInstructions.
+   */
+
+  /**
+   * @typedef {Object} FillStrokeState
+   * @property {import("../colorlike.js").ColorLike} [currentFillStyle] Current FillStyle.
+   * @property {import("../colorlike.js").ColorLike} [currentStrokeStyle] Current StrokeStyle.
+   * @property {CanvasLineCap} [currentLineCap] Current LineCap.
+   * @property {Array<number>|null} currentLineDash Current LineDash.
+   * @property {number} [currentLineDashOffset] Current LineDashOffset.
+   * @property {CanvasLineJoin} [currentLineJoin] Current LineJoin.
+   * @property {number} [currentLineWidth] Current LineWidth.
+   * @property {number} [currentMiterLimit] Current MiterLimit.
+   * @property {number} [currentStrokeOffset] Current StrokeOffset.
+   * @property {number} [lastStroke] Last stroke.
+   * @property {import("../colorlike.js").ColorLike} [fillStyle] FillStyle.
+   * @property {import("../colorlike.js").ColorLike} [strokeStyle] StrokeStyle.
+   * @property {CanvasLineCap} [lineCap] LineCap.
+   * @property {Array<number>|null} lineDash LineDash.
+   * @property {number} [lineDashOffset] LineDashOffset.
+   * @property {CanvasLineJoin} [lineJoin] LineJoin.
+   * @property {number} [lineWidth] LineWidth.
+   * @property {number} [miterLimit] MiterLimit.
+   * @property {number} [strokeOffset] StrokeOffset.
+   * @property {number} [fillPatternScale] Fill pattern scale.
+   */
+
+  /**
+   * @typedef {Object} StrokeState
+   * @property {CanvasLineCap} lineCap LineCap.
+   * @property {Array<number>} lineDash LineDash.
+   * @property {number} lineDashOffset LineDashOffset.
+   * @property {CanvasLineJoin} lineJoin LineJoin.
+   * @property {number} lineWidth LineWidth.
+   * @property {number} miterLimit MiterLimit.
+   * @property {number} [strokeOffset] StrokeOffset.
+   * @property {import("../colorlike.js").ColorLike} strokeStyle StrokeStyle.
+   */
+
+  /**
+   * @typedef {Object} TextState
+   * @property {string} font Font.
+   * @property {CanvasTextAlign} [textAlign] TextAlign.
+   * @property {number} [repeat] Repeat.
+   * @property {import("../style/Text.js").TextJustify} [justify] Justify.
+   * @property {CanvasTextBaseline} textBaseline TextBaseline.
+   * @property {import("../style/Text.js").TextPlacement} [placement] Placement.
+   * @property {number} [maxAngle] MaxAngle.
+   * @property {boolean} [overflow] Overflow.
+   * @property {import("../style/Fill.js").default} [backgroundFill] BackgroundFill.
+   * @property {import("../style/Stroke.js").default} [backgroundStroke] BackgroundStroke.
+   * @property {import("../size.js").Size} [scale] Scale.
+   * @property {Array<number>} [padding] Padding.
+   */
+
+  /**
+   * @typedef {Object} SerializableInstructions
+   * @property {Array<*>} instructions The rendering instructions.
+   * @property {Array<*>} hitDetectionInstructions The rendering hit detection instructions.
+   * @property {Array<number>} coordinates The array of all coordinates.
+   * @property {!Object<string, TextState>} [textStates] The text states (decluttering).
+   * @property {!Object<string, FillState>} [fillStates] The fill states (decluttering).
+   * @property {!Object<string, StrokeState>} [strokeStates] The stroke states (decluttering).
+   */
+
+  /**
+   * @typedef {Object<number, import("./canvas/Executor.js").ReplayImageOrLabelArgs>} DeclutterImageWithText
+   */
+
+  /**
+   * @const
+   * @type {string}
+   */
+  const defaultFont = '10px sans-serif';
+
+  /**
+   * @const
+   * @type {string}
+   */
+  const defaultFillStyle = '#000';
+
+  /**
+   * @const
+   * @type {CanvasLineCap}
+   */
+  const defaultLineCap = 'round';
+
+  /**
+   * @const
+   * @type {Array<number>}
+   */
+  const defaultLineDash = [];
+
+  /**
+   * @const
+   * @type {number}
+   */
+  const defaultLineDashOffset = 0;
+
+  /**
+   * @const
+   * @type {CanvasLineJoin}
+   */
+  const defaultLineJoin = 'round';
+
+  /**
+   * @const
+   * @type {number}
+   */
+  const defaultMiterLimit = 10;
+
+  /**
+   * @const
+   * @type {number}
+   */
+  const defaultStrokeOffset = 0;
+
+  /**
+   * @const
+   * @type {import("../colorlike.js").ColorLike}
+   */
+  const defaultStrokeStyle = '#000';
+
+  /**
+   * @const
+   * @type {CanvasTextAlign}
+   */
+  const defaultTextAlign = 'center';
+
+  /**
+   * @const
+   * @type {CanvasTextBaseline}
+   */
+  const defaultTextBaseline = 'middle';
+
+  /**
+   * @const
+   * @type {Array<number>}
+   */
+  const defaultPadding = [0, 0, 0, 0];
+
+  /**
+   * @const
+   * @type {number}
+   */
+  const defaultLineWidth = 1;
+
+  /**
+   * @type {BaseObject}
+   */
+  const checkedFonts = new BaseObject();
+
+  /**
+   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|null}
+   */
+  let measureContext = null;
+
+  /**
+   * @type {string}
+   */
+  let measureFont;
+
+  /**
+   * @type {!Object<string, number>}
+   */
+  const textHeights = {};
+
+  const genericFontFamilies = new Set([
+    'serif',
+    'sans-serif',
+    'monospace',
+    'cursive',
+    'fantasy',
+    'system-ui',
+    'ui-serif',
+    'ui-sans-serif',
+    'ui-monospace',
+    'ui-rounded',
+    'emoji',
+    'math',
+    'fangsong',
+  ]);
+
+  /**
+   * @param {string} style Css font-style
+   * @param {string} weight Css font-weight
+   * @param {string} family Css font-family
+   * @return {string} Font key.
+   */
+  function getFontKey(style, weight, family) {
+    return `${style} ${weight} 16px "${family}"`;
+  }
+
+  /**
+   * Clears the label cache when a font becomes available.
+   * @param {string} fontSpec CSS font spec.
+   */
+  const registerFont = (function () {
+    const retries = 100;
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let timeout;
+    /** @type {FontFaceSet} */
+    let fontFaceSet;
+
+    /**
+     * @param {string} fontSpec Css font spec
+     * @return {Promise<boolean>} Font with style and weight is available
+     */
+    async function isAvailable(fontSpec) {
+      await fontFaceSet.ready;
+      const fontParams = getFontParameters(fontSpec);
+      if (!fontParams) {
+        return false;
+      }
+      const checkFamily = fontParams.families[0].toLowerCase();
+      const checkWeight = fontParams.weight;
+      /** @type {Array<FontFace>} */
+      const matching = [];
+      fontFaceSet.forEach(
+        /**
+         * @param {FontFace} f Font face.
+         */
+        (f) => {
+          const family = f.family.replace(/^['"]|['"]$/g, '').toLowerCase();
+          const weight = fontWeights[f.weight] || f.weight;
+          if (
+            family === checkFamily &&
+            f.style === fontParams.style &&
+            weight == checkWeight
+          ) {
+            matching.push(f);
+          }
+        },
+      );
+      if (matching.length === 0) {
+        return false;
+      }
+      // Load each matching face with `FontFace.load()` instead of querying the
+      // set with `FontFaceSet.load()`. The latter only resolves faces whose
+      // `unicode-range` covers its (default) test string, so subset fonts -
+      // e.g. those served by Google Fonts - would never be detected.
+      const loaded = await Promise.all(
+        matching.map((f) =>
+          f.load().then(
+            () => true, // available
+            () => false, // not available
+          ),
+        ),
+      );
+      return loaded.some((available) => available);
+    }
+
+    async function check() {
+      await fontFaceSet.ready;
+      let done = true;
+      const checkedFontsProperties = checkedFonts.getProperties();
+      const fonts = Object.keys(checkedFontsProperties).filter(
+        (key) => checkedFontsProperties[key] < retries,
+      );
+      for (let i = fonts.length - 1; i >= 0; --i) {
+        const font = fonts[i];
+        let currentRetries = checkedFontsProperties[font];
+        if (currentRetries < retries) {
+          if (await isAvailable(font)) {
+            clear(textHeights);
+            checkedFonts.set(font, retries);
+          } else {
+            currentRetries += 10;
+            checkedFonts.set(font, currentRetries, true);
+            if (currentRetries < retries) {
+              done = false;
+            }
+          }
+        }
+      }
+      timeout = undefined;
+      if (!done) {
+        timeout = setTimeout(check, 100);
+      }
+    }
+
+    return async function (/** @type {string} */ fontSpec) {
+      if (!fontFaceSet) {
+        fontFaceSet = WORKER_OFFSCREEN_CANVAS ? self.fonts : document.fonts;
+      }
+      const fontParams = getFontParameters(fontSpec);
+      if (!fontParams) {
+        return;
+      }
+      const families = fontParams.families;
+      let needCheck = false;
+      for (const family of families) {
+        if (genericFontFamilies.has(family)) {
+          continue;
+        }
+        const key = getFontKey(fontParams.style, fontParams.weight, family);
+        if (checkedFonts.get(key) !== undefined) {
+          continue;
+        }
+        checkedFonts.set(key, 0, true);
+        needCheck = true;
+      }
+      if (needCheck) {
+        clearTimeout(timeout);
+        timeout = setTimeout(check, 100);
+      }
+    };
+  })();
+
+  /**
+   * @param {string} font Font to use for measuring.
+   * @return {import("../size.js").Size} Measurement.
+   */
+  const measureTextHeight = (function () {
+    /**
+     * @type {HTMLDivElement}
+     */
+    let measureElement;
+    return function (/** @type {string} */ fontSpec) {
+      let height = textHeights[fontSpec];
+      if (height == undefined) {
+        if (WORKER_OFFSCREEN_CANVAS) {
+          const fontParams = getFontParameters(fontSpec);
+          const metrics = measureText(fontSpec, 'Žg');
+          const lineHeight =
+            !fontParams || isNaN(Number(fontParams.lineHeight))
+              ? 1.2
+              : Number(fontParams.lineHeight);
+          height =
+            lineHeight *
+            (metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent);
+        } else {
+          if (!measureElement) {
+            measureElement = document.createElement('div');
+            measureElement.innerHTML = 'M';
+            measureElement.style.minHeight = '0';
+            measureElement.style.maxHeight = 'none';
+            measureElement.style.height = 'auto';
+            measureElement.style.padding = '0';
+            measureElement.style.border = 'none';
+            measureElement.style.position = 'absolute';
+            measureElement.style.display = 'block';
+            measureElement.style.left = '-99999px';
+          }
+          measureElement.style.font = fontSpec;
+          document.body.appendChild(measureElement);
+          height = measureElement.offsetHeight;
+          document.body.removeChild(measureElement);
+        }
+        textHeights[fontSpec] = height;
+      }
+      return height;
+    };
+  })();
+
+  /**
+   * @param {string} font Font.
+   * @param {string} text Text.
+   * @return {TextMetrics} Text metrics.
+   */
+  function measureText(font, text) {
+    if (!measureContext) {
+      measureContext = createCanvasContext2D(1, 1);
+    }
+    if (font != measureFont) {
+      measureContext.font = font;
+      measureFont = measureContext.font;
+    }
+    return measureContext.measureText(text);
+  }
+
+  /**
+   * @param {string} font Font.
+   * @param {string} text Text.
+   * @return {number} Width.
+   */
+  function measureTextWidth(font, text) {
+    return measureText(font, text).width;
+  }
+
+  /**
+   * Measure text width using a cache.
+   * @param {string} font The font.
+   * @param {string} text The text to measure.
+   * @param {Object<string, number>} cache A lookup of cached widths by text.
+   * @return {number} The text width.
+   */
+  function measureAndCacheTextWidth(font, text, cache) {
+    if (text in cache) {
+      return cache[text];
+    }
+    const width = text
+      .split('\n')
+      .reduce((prev, curr) => Math.max(prev, measureTextWidth(font, curr)), 0);
+    cache[text] = width;
+    return width;
+  }
+
+  /**
+   * @param {TextState} baseStyle Base style.
+   * @param {Array<string>} chunks Text chunks to measure.
+   * @return {{width: number, height: number, widths: Array<number>, heights: Array<number>, lineWidths: Array<number>}}} Text metrics.
+   */
+  function getTextDimensions(baseStyle, chunks) {
+    const widths = [];
+    const heights = [];
+    const lineWidths = [];
+    let width = 0;
+    let lineWidth = 0;
+    let height = 0;
+    let lineHeight = 0;
+    for (let i = 0, ii = chunks.length; i <= ii; i += 2) {
+      const text = chunks[i];
+      if (text === '\n' || i === ii) {
+        width = Math.max(width, lineWidth);
+        lineWidths.push(lineWidth);
+        lineWidth = 0;
+        height += lineHeight;
+        lineHeight = 0;
+        continue;
+      }
+      const font = chunks[i + 1] || baseStyle.font;
+      const currentWidth = measureTextWidth(font, text);
+      widths.push(currentWidth);
+      lineWidth += currentWidth;
+      const currentHeight = measureTextHeight(font);
+      heights.push(currentHeight);
+      lineHeight = Math.max(lineHeight, currentHeight);
+    }
+    return {width, height, widths, heights, lineWidths};
+  }
+
+  /**
+   * @param {CanvasRenderingContext2D|import("../render/canvas/ZIndexContext.js").ZIndexContextProxy} context Context.
+   * @param {import("../transform.js").Transform|null} transform Transform.
+   * @param {number} opacity Opacity.
+   * @param {Label|HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} labelOrImage Label.
+   * @param {number} originX Origin X.
+   * @param {number} originY Origin Y.
+   * @param {number} w Width.
+   * @param {number} h Height.
+   * @param {number} x X.
+   * @param {number} y Y.
+   * @param {import("../size.js").Size} scale Scale.
+   */
+  function drawImageOrLabel(
+    context,
+    transform,
+    opacity,
+    labelOrImage,
+    originX,
+    originY,
+    w,
+    h,
+    x,
+    y,
+    scale,
+  ) {
+    context.save();
+
+    if (opacity !== 1) {
+      if (context.globalAlpha === undefined) {
+        context.globalAlpha = function (
+          /** @type {CanvasRenderingContext2D} */ ctx,
+        ) {
+          return (ctx.globalAlpha *= opacity);
+        };
+      } else {
+        /** @type {CanvasRenderingContext2D} */ (context).globalAlpha *= opacity;
+      }
+    }
+    if (transform) {
+      context.transform.apply(
+        context,
+        /** @type {[number, number, number, number, number, number]} */ (
+          transform
+        ),
+      );
+    }
+
+    if (/** @type {*} */ (labelOrImage).contextInstructions) {
+      // label
+      context.translate(x, y);
+      context.scale(scale[0], scale[1]);
+      executeLabelInstructions(/** @type {Label} */ (labelOrImage), context);
+    } else if (scale[0] < 0 || scale[1] < 0) {
+      // flipped image
+      context.translate(x, y);
+      context.scale(scale[0], scale[1]);
+      context.drawImage(
+        /** @type {HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} */ (
+          labelOrImage
+        ),
+        originX,
+        originY,
+        w,
+        h,
+        0,
+        0,
+        w,
+        h,
+      );
+    } else {
+      // if image not flipped translate and scale can be avoided
+      context.drawImage(
+        /** @type {HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} */ (
+          labelOrImage
+        ),
+        originX,
+        originY,
+        w,
+        h,
+        x,
+        y,
+        w * scale[0],
+        h * scale[1],
+      );
+    }
+
+    context.restore();
+  }
+
+  /**
+   * @param {Label} label Label.
+   * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context Context.
+   */
+  function executeLabelInstructions(label, context) {
+    const ctx = /** @type {CanvasRenderingContext2D} */ (context);
+    const contextInstructions = label.contextInstructions;
+    for (let i = 0, ii = contextInstructions.length; i < ii; i += 2) {
+      if (Array.isArray(contextInstructions[i + 1])) {
+        const method = /** @type {string} */ (contextInstructions[i]);
+        /** @type {Function} */ (
+          /** @type {Object<string, *>} */ (ctx)[method]
+        ).apply(ctx, contextInstructions[i + 1]);
+      } else {
+        const property = /** @type {string} */ (contextInstructions[i]);
+        // Context properties like `canvas` are read-only on the type; assign via index cast.
+        /** @type {Object<string, *>} */ (ctx)[property] =
+          contextInstructions[i + 1];
+      }
+    }
+  }
+
+  /**
+   * @module ol/size
+   */
+
+
+  /**
+   * Determines if a size has a positive area.
+   * @param {Size} size The size to test.
+   * @return {boolean} The size has a positive area.
+   */
+  function hasArea(size) {
+    return size[0] > 0 && size[1] > 0;
+  }
+
+  /**
+   * Returns a size scaled by a ratio. The result will be an array of integers.
+   * @param {Size} size Size.
+   * @param {number} ratio Ratio.
+   * @param {Size} [dest] Optional reusable size array.
+   * @return {Size} The scaled size.
+   */
+  function scale$2(size, ratio, dest) {
+    if (dest === undefined) {
+      dest = [0, 0];
+    }
+    dest[0] = (size[0] * ratio + 0.5) | 0;
+    dest[1] = (size[1] * ratio + 0.5) | 0;
+    return dest;
+  }
+
+  /**
+   * Returns an `Size` array for the passed in number (meaning: square) or
+   * `Size` array.
+   * (meaning: non-square),
+   * @param {number|Size} size Width and height.
+   * @param {Size} [dest] Optional reusable size array.
+   * @return {Size} Size.
+   * @api
+   */
+  function toSize(size, dest) {
+    if (Array.isArray(size)) {
+      return size;
+    }
+    if (dest === undefined) {
+      dest = [size, size];
+    } else {
+      dest[0] = size;
+      dest[1] = size;
+    }
+    return dest;
+  }
+
+  /**
+   * @module ol/style/Image
+   */
+
+  /**
+   * @typedef {Object} Options
+   * @property {number} opacity Opacity.
+   * @property {boolean} rotateWithView If the image should get rotated with the view.
+   * @property {number} rotation Rotation.
+   * @property {number|import("../size.js").Size} scale Scale.
+   * @property {Array<number>} displacement Displacement.
+   * @property {import('../style/Style.js').DeclutterMode} [declutterMode] Declutter mode: `declutter`, `obstacle`, `none`.
+   */
+
+  /**
+   * @classdesc
+   * A base class used for creating subclasses and not instantiated in
+   * apps. Base class for {@link module:ol/style/Icon~Icon}, {@link module:ol/style/Circle~CircleStyle} and
+   * {@link module:ol/style/RegularShape~RegularShape}.
+   * @abstract
+   * @api
+   */
+  class ImageStyle {
+    /**
+     * @param {Options} options Options.
+     */
+    constructor(options) {
+      /**
+       * @private
+       * @type {number}
+       */
+      this.opacity_ = options.opacity;
+
+      /**
+       * @private
+       * @type {boolean}
+       */
+      this.rotateWithView_ = options.rotateWithView;
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.rotation_ = options.rotation;
+
+      /**
+       * @private
+       * @type {number|import("../size.js").Size}
+       */
+      this.scale_ = options.scale;
+
+      /**
+       * @private
+       * @type {import("../size.js").Size}
+       */
+      this.scaleArray_ = toSize(options.scale);
+
+      /**
+       * @private
+       * @type {Array<number>}
+       */
+      this.displacement_ = options.displacement;
+
+      /**
+       * @private
+       * @type {import('../style/Style.js').DeclutterMode|undefined}
+       */
+      this.declutterMode_ = options.declutterMode;
+    }
+
+    /**
+     * Clones the style.
+     * @return {ImageStyle} The cloned style.
+     * @api
+     */
+    clone() {
+      const scale = this.getScale();
+      return new ImageStyle({
+        opacity: this.getOpacity(),
+        scale: Array.isArray(scale) ? scale.slice() : scale,
+        rotation: this.getRotation(),
+        rotateWithView: this.getRotateWithView(),
+        displacement: this.getDisplacement().slice(),
+        declutterMode: this.getDeclutterMode(),
+      });
+    }
+
+    /**
+     * Get the symbolizer opacity.
+     * @return {number} Opacity.
+     * @api
+     */
+    getOpacity() {
+      return this.opacity_;
+    }
+
+    /**
+     * Determine whether the symbolizer rotates with the map.
+     * @return {boolean} Rotate with map.
+     * @api
+     */
+    getRotateWithView() {
+      return this.rotateWithView_;
+    }
+
+    /**
+     * Get the symoblizer rotation.
+     * @return {number} Rotation.
+     * @api
+     */
+    getRotation() {
+      return this.rotation_;
+    }
+
+    /**
+     * Get the symbolizer scale.
+     * @return {number|import("../size.js").Size} Scale.
+     * @api
+     */
+    getScale() {
+      return this.scale_;
+    }
+
+    /**
+     * Get the symbolizer scale array.
+     * @return {import("../size.js").Size} Scale array.
+     */
+    getScaleArray() {
+      return this.scaleArray_;
+    }
+
+    /**
+     * Get the displacement of the shape
+     * @return {Array<number>} Shape's center displacement
+     * @api
+     */
+    getDisplacement() {
+      return this.displacement_;
+    }
+
+    /**
+     * Get the declutter mode of the shape
+     * @return {import("./Style.js").DeclutterMode|undefined} Shape's declutter mode
+     * @api
+     */
+    getDeclutterMode() {
+      return this.declutterMode_;
+    }
+
+    /**
+     * Get the anchor point in pixels. The anchor determines the center point for the
+     * symbolizer.
+     * @abstract
+     * @return {Array<number>|null} Anchor.
+     */
+    getAnchor() {
+      return abstract();
+    }
+
+    /**
+     * Get the image element for the symbolizer.
+     * @abstract
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {import('../DataTile.js').ImageLike} Image element.
+     */
+    getImage(pixelRatio) {
+      return abstract();
+    }
+
+    /**
+     * @abstract
+     * @return {import('../DataTile.js').ImageLike} Image element.
+     */
+    getHitDetectionImage() {
+      return abstract();
+    }
+
+    /**
+     * Get the image pixel ratio.
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {number} Pixel ratio.
+     */
+    getPixelRatio(pixelRatio) {
+      return 1;
+    }
+
+    /**
+     * @abstract
+     * @return {import("../ImageState.js").default} Image state.
+     */
+    getImageState() {
+      return abstract();
+    }
+
+    /**
+     * @abstract
+     * @return {import("../size.js").Size|null} Image size.
+     */
+    getImageSize() {
+      return abstract();
+    }
+
+    /**
+     * Get the origin of the symbolizer.
+     * @abstract
+     * @return {Array<number>|null} Origin.
+     */
+    getOrigin() {
+      return abstract();
+    }
+
+    /**
+     * Get the size of the symbolizer (in pixels).
+     * @abstract
+     * @return {import("../size.js").Size|null} Size.
+     */
+    getSize() {
+      return abstract();
+    }
+
+    /**
+     * Set the displacement.
+     *
+     * @param {Array<number>} displacement Displacement.
+     * @api
+     */
+    setDisplacement(displacement) {
+      this.displacement_ = displacement;
+    }
+
+    /**
+     * Set the opacity.
+     *
+     * @param {number} opacity Opacity.
+     * @api
+     */
+    setOpacity(opacity) {
+      this.opacity_ = opacity;
+    }
+
+    /**
+     * Set whether to rotate the style with the view.
+     *
+     * @param {boolean} rotateWithView Rotate with map.
+     * @api
+     */
+    setRotateWithView(rotateWithView) {
+      this.rotateWithView_ = rotateWithView;
+    }
+
+    /**
+     * Set the rotation.
+     *
+     * @param {number} rotation Rotation.
+     * @api
+     */
+    setRotation(rotation) {
+      this.rotation_ = rotation;
+    }
+
+    /**
+     * Set the scale.
+     *
+     * @param {number|import("../size.js").Size} scale Scale.
+     * @api
+     */
+    setScale(scale) {
+      this.scale_ = scale;
+      this.scaleArray_ = toSize(scale);
+    }
+
+    /**
+     * @abstract
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     */
+    listenImageChange(listener) {
+      abstract();
+    }
+
+    /**
+     * Load not yet loaded URI.
+     * @abstract
+     */
+    load() {
+      abstract();
+    }
+
+    /**
+     * @abstract
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     */
+    unlistenImageChange(listener) {
+      abstract();
+    }
+
+    /**
+     * @return {Promise<void>} `false` or Promise that resolves when the style is ready to use.
+     */
+    ready() {
+      return Promise.resolve();
+    }
+  }
+
+  /**
+   * @module ol/style/RegularShape
+   */
+
+
+  /**
+   * Specify radius for regular polygons, or both radius and radius2 for stars.
+   * @typedef {Object} Options
+   * @property {import("./Fill.js").default} [fill] Fill style.
+   * @property {number} points Number of points for stars and regular polygons. In case of a polygon, the number of points
+   * is the number of sides.
+   * @property {number} radius Radius of a regular polygon.
+   * @property {number} [radius2] Second radius to make a star instead of a regular polygon.
+   * @property {number} [angle=0] Shape's angle in radians. A value of 0 will have one of the shape's points facing up.
+   * @property {Array<number>} [displacement=[0, 0]] Displacement of the shape in pixels.
+   * Positive values will shift the shape right and up.
+   * @property {import("./Stroke.js").default} [stroke] Stroke style.
+   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
+   * @property {boolean} [rotateWithView=false] Whether to rotate the shape with the view.
+   * @property {number|import("../size.js").Size} [scale=1] Scale. Unless two dimensional scaling is required a better
+   * result may be obtained with appropriate settings for `radius` and `radius2`.
+   * @property {import('./Style.js').DeclutterMode} [declutterMode] Declutter mode.
+   */
+
+  /**
+   * @typedef {Object} RenderOptions
+   * @property {import("../colorlike.js").ColorLike|null|undefined} strokeStyle StrokeStyle.
+   * @property {number} strokeWidth StrokeWidth.
+   * @property {number} size Size.
+   * @property {CanvasLineCap} lineCap LineCap.
+   * @property {Array<number>|null} lineDash LineDash.
+   * @property {number} lineDashOffset LineDashOffset.
+   * @property {CanvasLineJoin} lineJoin LineJoin.
+   * @property {number} miterLimit MiterLimit.
+   */
+
+  /**
+   * @classdesc
+   * Set regular shape style for vector features. The resulting shape will be
+   * a regular polygon when `radius` is provided, or a star when both `radius` and
+   * `radius2` are provided.
+   * @api
+   */
+  class RegularShape extends ImageStyle {
+    /**
+     * @param {Options} options Options.
+     */
+    constructor(options) {
+      super({
+        opacity: 1,
+        rotateWithView:
+          options.rotateWithView !== undefined ? options.rotateWithView : false,
+        rotation: options.rotation !== undefined ? options.rotation : 0,
+        scale: options.scale !== undefined ? options.scale : 1,
+        displacement:
+          options.displacement !== undefined ? options.displacement : [0, 0],
+        declutterMode: options.declutterMode,
+      });
+
+      /**
+       * @private
+       * @type {HTMLCanvasElement|OffscreenCanvas|null}
+       */
+      this.hitDetectionCanvas_ = null;
+
+      /**
+       * @private
+       * @type {import("./Fill.js").default|null}
+       */
+      this.fill_ = options.fill !== undefined ? options.fill : null;
+
+      /**
+       * @private
+       * @type {Array<number>}
+       */
+      this.origin_ = [0, 0];
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.points_ = options.points;
+
+      /**
+       * @protected
+       * @type {number}
+       */
+      this.radius = options.radius;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.radius2_ = options.radius2;
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.angle_ = options.angle !== undefined ? options.angle : 0;
+
+      /**
+       * @private
+       * @type {import("./Stroke.js").default|null}
+       */
+      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
+
+      /**
+       * @private
+       * @type {import("../size.js").Size}
+       */
+      this.size_;
+
+      /**
+       * @private
+       * @type {RenderOptions}
+       */
+      this.renderOptions_;
+
+      /**
+       * @private
+       */
+      this.imageState_ =
+        this.fill_ && this.fill_.loading()
+          ? ImageState.LOADING
+          : ImageState.LOADED;
+      if (this.imageState_ === ImageState.LOADING) {
+        this.ready().then(() => (this.imageState_ = ImageState.LOADED));
+      }
+      this.render();
+    }
+
+    /**
+     * Clones the style.
+     * @return {RegularShape} The cloned style.
+     * @api
+     * @override
+     */
+    clone() {
+      const scale = this.getScale();
+      const style = new RegularShape({
+        fill: this.getFill()?.clone(),
+        points: this.getPoints(),
+        radius: this.getRadius(),
+        radius2: this.getRadius2(),
+        angle: this.getAngle(),
+        stroke: this.getStroke()?.clone(),
+        rotation: this.getRotation(),
+        rotateWithView: this.getRotateWithView(),
+        scale: Array.isArray(scale) ? scale.slice() : scale,
+        displacement: this.getDisplacement().slice(),
+        declutterMode: this.getDeclutterMode(),
+      });
+      style.setOpacity(this.getOpacity());
+      return style;
+    }
+
+    /**
+     * Get the anchor point in pixels. The anchor determines the center point for the
+     * symbolizer.
+     * @return {Array<number>} Anchor.
+     * @api
+     * @override
+     */
+    getAnchor() {
+      const size = this.size_;
+      const displacement = this.getDisplacement();
+      const scale = this.getScaleArray();
+      // anchor is scaled by renderer but displacement should not be scaled
+      // so divide by scale here
+      return [
+        size[0] / 2 - displacement[0] / scale[0],
+        size[1] / 2 + displacement[1] / scale[1],
+      ];
+    }
+
+    /**
+     * Get the angle used in generating the shape.
+     * @return {number} Shape's rotation in radians.
+     * @api
+     */
+    getAngle() {
+      return this.angle_;
+    }
+
+    /**
+     * Get the fill style for the shape.
+     * @return {import("./Fill.js").default|null} Fill style.
+     * @api
+     */
+    getFill() {
+      return this.fill_;
+    }
+
+    /**
+     * Set the fill style.
+     * @param {import("./Fill.js").default|null} fill Fill style.
+     * @api
+     */
+    setFill(fill) {
+      this.fill_ = fill;
+      this.render();
+    }
+
+    /**
+     * @return {HTMLCanvasElement|OffscreenCanvas} Image element.
+     * @override
+     */
+    getHitDetectionImage() {
+      if (!this.hitDetectionCanvas_) {
+        this.hitDetectionCanvas_ = this.createHitDetectionCanvas_(
+          this.renderOptions_,
+        );
+      }
+      return this.hitDetectionCanvas_;
+    }
+
+    /**
+     * Get the image icon.
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {HTMLCanvasElement|OffscreenCanvas} Image or Canvas element.
+     * @api
+     * @override
+     */
+    getImage(pixelRatio) {
+      const fillKey = this.fill_?.getKey();
+      const cacheKey =
+        `${pixelRatio},${this.angle_},${this.radius},${this.radius2_},${this.points_},${fillKey}` +
+        Object.values(this.renderOptions_).join(',');
+      let image = /** @type {HTMLCanvasElement|OffscreenCanvas} */ (
+        shared.get(cacheKey, null)?.getImage(1)
+      );
+      if (!image) {
+        const renderOptions = this.renderOptions_;
+        const size = Math.ceil(renderOptions.size * pixelRatio);
+        const context = createCanvasContext2D(size, size);
+        this.draw_(renderOptions, context, pixelRatio);
+
+        image = context.canvas;
+        const iconImage = new IconImage(
+          image,
+          undefined,
+          {},
+          ImageState.LOADED,
+          null,
+        );
+        shared.set(cacheKey, null, iconImage);
+        // Update the image in place to an ImageBitmap for better performance and lower memory usage
+        createImageBitmap(image).then((imageBitmap) => {
+          iconImage.setImage(imageBitmap);
+        });
+      }
+      return image;
+    }
+
+    /**
+     * Get the image pixel ratio.
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {number} Pixel ratio.
+     * @override
+     */
+    getPixelRatio(pixelRatio) {
+      return pixelRatio;
+    }
+
+    /**
+     * @return {import("../size.js").Size} Image size.
+     * @override
+     */
+    getImageSize() {
+      return this.size_;
+    }
+
+    /**
+     * @return {import("../ImageState.js").default} Image state.
+     * @override
+     */
+    getImageState() {
+      return this.imageState_;
+    }
+
+    /**
+     * Get the origin of the symbolizer.
+     * @return {Array<number>} Origin.
+     * @api
+     * @override
+     */
+    getOrigin() {
+      return this.origin_;
+    }
+
+    /**
+     * Get the number of points for generating the shape.
+     * @return {number} Number of points for stars and regular polygons.
+     * @api
+     */
+    getPoints() {
+      return this.points_;
+    }
+
+    /**
+     * Get the (primary) radius for the shape.
+     * @return {number} Radius.
+     * @api
+     */
+    getRadius() {
+      return this.radius;
+    }
+
+    /**
+     * Set the (primary) radius for the shape.
+     * @param {number} radius Radius.
+     * @api
+     */
+    setRadius(radius) {
+      if (this.radius === radius) {
+        return;
+      }
+      this.radius = radius;
+      this.render();
+    }
+
+    /**
+     * Get the secondary radius for the shape.
+     * @return {number|undefined} Radius2.
+     * @api
+     */
+    getRadius2() {
+      return this.radius2_;
+    }
+
+    /**
+     * Set the secondary radius for the shape.
+     * @param {number|undefined} radius2 Radius2.
+     * @api
+     */
+    setRadius2(radius2) {
+      if (this.radius2_ === radius2) {
+        return;
+      }
+      this.radius2_ = radius2;
+      this.render();
+    }
+
+    /**
+     * Get the size of the symbolizer (in pixels).
+     * @return {import("../size.js").Size} Size.
+     * @api
+     * @override
+     */
+    getSize() {
+      return this.size_;
+    }
+
+    /**
+     * Get the stroke style for the shape.
+     * @return {import("./Stroke.js").default|null} Stroke style.
+     * @api
+     */
+    getStroke() {
+      return this.stroke_;
+    }
+
+    /**
+     * Set the stroke style.
+     * @param {import("./Stroke.js").default|null} stroke Stroke style.
+     * @api
+     */
+    setStroke(stroke) {
+      this.stroke_ = stroke;
+      this.render();
+    }
+
+    /**
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     * @override
+     */
+    listenImageChange(listener) {}
+
+    /**
+     * Load not yet loaded URI.
+     * @override
+     */
+    load() {}
+
+    /**
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     * @override
+     */
+    unlistenImageChange(listener) {}
+
+    /**
+     * Calculate additional canvas size needed for the miter.
+     * @param {string} lineJoin Line join
+     * @param {number} strokeWidth Stroke width
+     * @param {number} miterLimit Miter limit
+     * @return {number} Additional canvas size needed
+     * @private
+     */
+    calculateLineJoinSize_(lineJoin, strokeWidth, miterLimit) {
+      if (
+        strokeWidth === 0 ||
+        this.points_ === Infinity ||
+        (lineJoin !== 'bevel' && lineJoin !== 'miter')
+      ) {
+        return strokeWidth;
+      }
+      // m  | ^
+      // i  | |\                  .
+      // t >|  #\
+      // e  | |\ \              .
+      // r      \s\
+      //      |  \t\          .                 .
+      //          \r\                      .   .
+      //      |    \o\      .          .  . . .
+      //          e \k\            .  .    . .
+      //      |      \e\  .    .  .       . .
+      //       d      \ \  .  .          . .
+      //      | _ _a_ _\#  .            . .
+      //   r1          / `             . .
+      //      |                       . .
+      //       b     /               . .
+      //      |                     . .
+      //           / r2            . .
+      //      |                        .   .
+      //         /                           .   .
+      //      |α                                   .   .
+      //       /                                         .   .
+      //      ° center
+      let r1 = this.radius;
+      let r2 = this.radius2_ === undefined ? r1 : this.radius2_;
+      if (r1 < r2) {
+        const tmp = r1;
+        r1 = r2;
+        r2 = tmp;
+      }
+      const points =
+        this.radius2_ === undefined ? this.points_ : this.points_ * 2;
+      const alpha = (2 * Math.PI) / points;
+      const a = r2 * Math.sin(alpha);
+      const b = Math.sqrt(r2 * r2 - a * a);
+      const d = r1 - b;
+      const e = Math.sqrt(a * a + d * d);
+      const miterRatio = e / a;
+      if (lineJoin === 'miter' && miterRatio <= miterLimit) {
+        return miterRatio * strokeWidth;
+      }
+      // Calculate the distance from center to the stroke corner where
+      // it was cut short because of the miter limit.
+      //              l
+      //        ----+---- <= distance from center to here is maxr
+      //       /####|k ##\
+      //      /#####^#####\
+      //     /#### /+\# s #\
+      //    /### h/+++\# t #\
+      //   /### t/+++++\# r #\
+      //  /### a/+++++++\# o #\
+      // /### p/++ fill +\# k #\
+      ///#### /+++++^+++++\# e #\
+      //#####/+++++/+\+++++\#####\
+      const k = strokeWidth / 2 / miterRatio;
+      const l = (strokeWidth / 2) * (d / e);
+      const maxr = Math.sqrt((r1 + k) * (r1 + k) + l * l);
+      const bevelAdd = maxr - r1;
+      if (this.radius2_ === undefined || lineJoin === 'bevel') {
+        return bevelAdd * 2;
+      }
+      // If outer miter is over the miter limit the inner miter may reach through the
+      // center and be longer than the bevel, same calculation as above but swap r1 / r2.
+      const aa = r1 * Math.sin(alpha);
+      const bb = Math.sqrt(r1 * r1 - aa * aa);
+      const dd = r2 - bb;
+      const ee = Math.sqrt(aa * aa + dd * dd);
+      const innerMiterRatio = ee / aa;
+      if (innerMiterRatio <= miterLimit) {
+        const innerLength = (innerMiterRatio * strokeWidth) / 2 - r2 - r1;
+        return 2 * Math.max(bevelAdd, innerLength);
+      }
+      return bevelAdd * 2;
+    }
+
+    /**
+     * @return {RenderOptions}  The render options
+     * @protected
+     */
+    createRenderOptions() {
+      let lineCap = defaultLineCap;
+      let lineJoin = defaultLineJoin;
+      let miterLimit = 0;
+      let lineDash = null;
+      let lineDashOffset = 0;
+      let strokeStyle;
+      let strokeWidth = 0;
+
+      if (this.stroke_) {
+        strokeStyle = asColorLike(this.stroke_.getColor() ?? defaultStrokeStyle);
+        strokeWidth = this.stroke_.getWidth() ?? defaultLineWidth;
+        lineDash = this.stroke_.getLineDash();
+        lineDashOffset = this.stroke_.getLineDashOffset() ?? 0;
+        lineJoin = this.stroke_.getLineJoin() ?? defaultLineJoin;
+        lineCap = this.stroke_.getLineCap() ?? defaultLineCap;
+        miterLimit = this.stroke_.getMiterLimit() ?? defaultMiterLimit;
+      }
+
+      const add = this.calculateLineJoinSize_(lineJoin, strokeWidth, miterLimit);
+      const maxRadius = Math.max(this.radius, this.radius2_ || 0);
+      const size = Math.ceil(2 * maxRadius + add);
+
+      return {
+        strokeStyle: strokeStyle,
+        strokeWidth: strokeWidth,
+        size: size,
+        lineCap: lineCap,
+        lineDash: lineDash,
+        lineDashOffset: lineDashOffset,
+        lineJoin: lineJoin,
+        miterLimit: miterLimit,
+      };
+    }
+
+    /**
+     * @protected
+     */
+    render() {
+      this.renderOptions_ = this.createRenderOptions();
+      const size = this.renderOptions_.size;
+      this.hitDetectionCanvas_ = null;
+      this.size_ = [size, size];
+    }
+
+    /**
+     * @private
+     * @param {RenderOptions} renderOptions Render options.
+     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The rendering context.
+     * @param {number} pixelRatio The pixel ratio.
+     */
+    draw_(renderOptions, context, pixelRatio) {
+      context.scale(pixelRatio, pixelRatio);
+      // set origin to canvas center
+      context.translate(renderOptions.size / 2, renderOptions.size / 2);
+
+      this.createPath_(context);
+
+      if (this.fill_) {
+        let color = this.fill_.getColor();
+        if (color === null) {
+          color = defaultFillStyle;
+        }
+        context.fillStyle = /** @type {string|CanvasGradient|CanvasPattern} */ (
+          asColorLike(color)
+        );
+        context.fill();
+      }
+      if (renderOptions.strokeStyle) {
+        context.strokeStyle = renderOptions.strokeStyle;
+        context.lineWidth = renderOptions.strokeWidth;
+        if (renderOptions.lineDash) {
+          context.setLineDash(renderOptions.lineDash);
+          context.lineDashOffset = renderOptions.lineDashOffset;
+        }
+        context.lineCap = renderOptions.lineCap;
+        context.lineJoin = renderOptions.lineJoin;
+        context.miterLimit = renderOptions.miterLimit;
+        context.stroke();
+      }
+    }
+
+    /**
+     * @private
+     * @param {RenderOptions} renderOptions Render options.
+     * @return {HTMLCanvasElement|OffscreenCanvas} Canvas containing the icon
+     */
+    createHitDetectionCanvas_(renderOptions) {
+      let context;
+      if (this.fill_) {
+        let color = this.fill_.getColor();
+
+        // determine if fill is transparent (or pattern or gradient)
+        let opacity = 0;
+        if (typeof color === 'string') {
+          color = asArray(color);
+        }
+        if (color === null) {
+          opacity = 1;
+        } else if (Array.isArray(color)) {
+          opacity = color.length === 4 ? color[3] : 1;
+        }
+        if (opacity === 0) {
+          // if a transparent fill style is set, create an extra hit-detection image
+          // with a default fill style
+          context = createCanvasContext2D(renderOptions.size, renderOptions.size);
+          this.drawHitDetectionCanvas_(renderOptions, context);
+        }
+      }
+      return context ? context.canvas : this.getImage(1);
+    }
+
+    /**
+     * @private
+     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The context to draw in.
+     */
+    createPath_(context) {
+      let points = this.points_;
+      const radius = this.radius;
+      if (points === Infinity) {
+        context.arc(0, 0, radius, 0, 2 * Math.PI);
+      } else {
+        const radius2 = this.radius2_ === undefined ? radius : this.radius2_;
+        if (this.radius2_ !== undefined) {
+          points *= 2;
+        }
+        const startAngle = this.angle_ - Math.PI / 2;
+        const step = (2 * Math.PI) / points;
+        for (let i = 0; i < points; i++) {
+          const angle0 = startAngle + i * step;
+          const radiusC = i % 2 === 0 ? radius : radius2;
+          context.lineTo(radiusC * Math.cos(angle0), radiusC * Math.sin(angle0));
+        }
+        context.closePath();
+      }
+    }
+
+    /**
+     * @private
+     * @param {RenderOptions} renderOptions Render options.
+     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The context.
+     */
+    drawHitDetectionCanvas_(renderOptions, context) {
+      // set origin to canvas center
+      context.translate(renderOptions.size / 2, renderOptions.size / 2);
+
+      this.createPath_(context);
+
+      context.fillStyle = defaultFillStyle;
+      context.fill();
+      if (renderOptions.strokeStyle) {
+        context.strokeStyle = renderOptions.strokeStyle;
+        context.lineWidth = renderOptions.strokeWidth;
+        if (renderOptions.lineDash) {
+          context.setLineDash(renderOptions.lineDash);
+          context.lineDashOffset = renderOptions.lineDashOffset;
+        }
+        context.lineJoin = renderOptions.lineJoin;
+        context.miterLimit = renderOptions.miterLimit;
+        context.stroke();
+      }
+    }
+
+    /**
+     * @override
+     */
+    ready() {
+      return this.fill_ ? this.fill_.ready() : Promise.resolve();
+    }
+  }
+
+  /**
+   * @module ol/style/Circle
+   */
+
+
+  /**
+   * @typedef {Object} Options
+   * @property {import("./Fill.js").default} [fill] Fill style.
+   * @property {number} radius Circle radius.
+   * @property {import("./Stroke.js").default} [stroke] Stroke style.
+   * @property {Array<number>} [displacement=[0,0]] displacement
+   * @property {number|import("../size.js").Size} [scale=1] Scale. A two dimensional scale will produce an ellipse.
+   * Unless two dimensional scaling is required a better result may be obtained with an appropriate setting for `radius`.
+   * @property {number} [rotation=0] Rotation in radians
+   * (positive rotation clockwise, meaningful only when used in conjunction with a two dimensional scale).
+   * @property {boolean} [rotateWithView=false] Whether to rotate the shape with the view
+   * (meaningful only when used in conjunction with a two dimensional scale).
+   * @property {import('./Style.js').DeclutterMode} [declutterMode] Declutter mode
+   */
+
+  /**
+   * @classdesc
+   * Set circle style for vector features.
+   * @api
+   */
+  class CircleStyle extends RegularShape {
+    /**
+     * @param {Options} [options] Options.
+     */
+    constructor(options) {
+      options = options ? options : {radius: 5};
+
+      super({
+        points: Infinity,
+        fill: options.fill,
+        radius: options.radius,
+        stroke: options.stroke,
+        scale: options.scale !== undefined ? options.scale : 1,
+        rotation: options.rotation !== undefined ? options.rotation : 0,
+        rotateWithView:
+          options.rotateWithView !== undefined ? options.rotateWithView : false,
+        displacement:
+          options.displacement !== undefined ? options.displacement : [0, 0],
+        declutterMode: options.declutterMode,
+      });
+    }
+
+    /**
+     * Clones the style.
+     * @return {CircleStyle} The cloned style.
+     * @api
+     * @override
+     */
+    clone() {
+      const scale = this.getScale();
+      const style = new CircleStyle({
+        fill: this.getFill()?.clone(),
+        stroke: this.getStroke()?.clone(),
+        radius: this.getRadius(),
+        scale: Array.isArray(scale) ? scale.slice() : scale,
+        rotation: this.getRotation(),
+        rotateWithView: this.getRotateWithView(),
+        displacement: this.getDisplacement().slice(),
+        declutterMode: this.getDeclutterMode(),
+      });
+      style.setOpacity(this.getOpacity());
+      return style;
+    }
+  }
+
+  /**
+   * @module ol/style/Fill
+   */
+
+
+  /**
+   * @typedef {Object} Options
+   * @property {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} [color=null] A color,
+   * gradient or pattern.
+   * See {@link module:ol/color~Color} and {@link module:ol/colorlike~ColorLike} for possible formats. For polygon fills (not for {@link import("./RegularShape.js").default} fills),
+   * a pattern can also be provided as {@link module:ol/colorlike~PatternDescriptor}.
+   * Default null; if null, the Canvas/renderer default black will be used.
+   */
+
+  /**
+   * @classdesc
+   * Set fill style for vector features.
+   * @api
+   */
+  class Fill {
+    /**
+     * @param {Options} [options] Options.
+     */
+    constructor(options) {
+      options = options || {};
+
+      /**
+       * @private
+       * @type {import("./IconImage.js").default|null}
+       */
+      this.patternImage_ = null;
+
+      /**
+       * @private
+       * @type {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null}
+       */
+      this.color_ = null;
+      if (options.color !== undefined) {
+        this.setColor(options.color);
+      }
+    }
+
+    /**
+     * Clones the style. The color is not cloned if it is a {@link module:ol/colorlike~ColorLike}.
+     * @return {Fill} The cloned style.
+     * @api
+     */
+    clone() {
+      const color = this.getColor();
+      return new Fill({
+        color: Array.isArray(color) ? color.slice() : color || undefined,
+      });
+    }
+
+    /**
+     * Get the fill color.
+     * @return {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} Color.
+     * @api
+     */
+    getColor() {
+      return this.color_;
+    }
+
+    /**
+     * Set the color.
+     *
+     * @param {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} color Color.
+     * @api
+     */
+    setColor(color) {
+      if (color !== null && typeof color === 'object' && 'src' in color) {
+        const patternImage = get$3(
+          null,
+          color.src,
+          {crossOrigin: 'anonymous'},
+          undefined,
+          color.offset ? null : color.color ? color.color : null,
+          !(color.offset && color.size),
+        );
+        patternImage.ready().then(() => {
+          this.patternImage_ = null;
+        });
+        if (patternImage.getImageState() === ImageState.IDLE) {
+          patternImage.load();
+        }
+        if (patternImage.getImageState() === ImageState.LOADING) {
+          this.patternImage_ = patternImage;
+        }
+      }
+      this.color_ = color;
+    }
+
+    /**
+     * @return {string} Key of the fill for cache lookup.
+     */
+    getKey() {
+      const fill = this.getColor();
+      if (!fill) {
+        return '';
+      }
+      return fill instanceof CanvasPattern || fill instanceof CanvasGradient
+        ? getUid(/** @type {Object} */ (fill))
+        : typeof fill === 'object' && 'src' in fill
+          ? fill.src + ':' + fill.offset
+          : asArray(fill).toString();
+    }
+
+    /**
+     * @return {boolean} The fill style is loading an image pattern.
+     */
+    loading() {
+      return !!this.patternImage_;
+    }
+
+    /**
+     * @return {Promise<void>} `false` or a promise that resolves when the style is ready to use.
+     */
+    ready() {
+      return this.patternImage_ ? this.patternImage_.ready() : Promise.resolve();
+    }
+  }
+
+  /**
+   * @module ol/asserts
+   */
+
+  /**
+   * @param {*} assertion Assertion we expected to be truthy.
+   * @param {string} errorMessage Error message.
+   */
+  function assert(assertion, errorMessage) {
+    if (!assertion) {
+      throw new Error(errorMessage);
+    }
+  }
+
+  /**
+   * @module ol/style/Icon
+   */
+
+  /**
+   * @typedef {'fraction' | 'pixels'} IconAnchorUnits
+   * Anchor unit can be either a fraction of the icon size or in pixels.
+   */
+
+  /**
+   * @typedef {'bottom-left' | 'bottom-right' | 'top-left' | 'top-right'} IconOrigin
+   * Icon origin. One of 'bottom-left', 'bottom-right', 'top-left', 'top-right'.
+   */
+
+  /**
+   * @typedef {Object} Options
+   * @property {Array<number>} [anchor=[0.5, 0.5]] Anchor. Default value is the icon center.
+   * @property {IconOrigin} [anchorOrigin='top-left'] Origin of the anchor: `bottom-left`, `bottom-right`,
+   * `top-left` or `top-right`.
+   * @property {IconAnchorUnits} [anchorXUnits='fraction'] Units in which the anchor x value is
+   * specified. A value of `'fraction'` indicates the x value is a fraction of the icon. A value of `'pixels'` indicates
+   * the x value in pixels.
+   * @property {IconAnchorUnits} [anchorYUnits='fraction'] Units in which the anchor y value is
+   * specified. A value of `'fraction'` indicates the y value is a fraction of the icon. A value of `'pixels'` indicates
+   * the y value in pixels.
+   * @property {import("../color.js").Color|string} [color] Color to tint the icon. If not specified,
+   * the icon will be left as is.
+   * @property {null|string} [crossOrigin] The `crossOrigin` attribute for loaded images. Note that you must provide a
+   * `crossOrigin` value if you want to access pixel data with the Canvas renderer.
+   * See https://developer.mozilla.org/en-US/docs/Web/HTML/CORS_enabled_image for more detail.
+   * @property {ReferrerPolicy} [referrerPolicy] The `referrerPolicy` property for loaded images.
+   * @property {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} [img] Image object for the icon.
+   * @property {Array<number>} [displacement=[0, 0]] Displacement of the icon in pixels.
+   * Positive values will shift the icon right and up.
+   * @property {number} [opacity=1] Opacity of the icon.
+   * @property {number} [width] The width of the icon in pixels. This can't be used together with `scale`.
+   * @property {number} [height] The height of the icon in pixels. This can't be used together with `scale`.
+   * @property {number|import("../size.js").Size} [scale=1] Scale.
+   * @property {boolean} [rotateWithView=false] Whether to rotate the icon with the view.
+   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
+   * @property {Array<number>} [offset=[0, 0]] Offset which, together with `size` and `offsetOrigin`, defines the
+   * sub-rectangle to use from the original (sprite) image.
+   * @property {IconOrigin} [offsetOrigin='top-left'] Origin of the offset: `bottom-left`, `bottom-right`,
+   * `top-left` or `top-right`.
+   * @property {import("../size.js").Size} [size] Icon size in pixels. Used together with `offset` to define the
+   * sub-rectangle to use from the original (sprite) image.
+   * @property {string} [src] Image source URI.
+   * @property {import("./Style.js").DeclutterMode} [declutterMode] Declutter mode.
+   */
+
+  /**
+   * @param {number} width The width.
+   * @param {number} height The height.
+   * @param {number|undefined} wantedWidth The wanted width.
+   * @param {number|undefined} wantedHeight The wanted height.
+   * @return {number|Array<number>} The scale.
+   */
+  function calculateScale(width, height, wantedWidth, wantedHeight) {
+    if (wantedWidth !== undefined && wantedHeight !== undefined) {
+      return [wantedWidth / width, wantedHeight / height];
+    }
+    if (wantedWidth !== undefined) {
+      return wantedWidth / width;
+    }
+    if (wantedHeight !== undefined) {
+      return wantedHeight / height;
+    }
+    return 1;
+  }
+
+  /**
+   * @classdesc
+   * Set icon style for vector features.
+   * @api
+   */
+  class Icon extends ImageStyle {
+    /**
+     * @param {Options} [options] Options.
+     */
+    constructor(options) {
+      options = options || {};
+
+      /**
+       * @type {number}
+       */
+      const opacity = options.opacity !== undefined ? options.opacity : 1;
+
+      /**
+       * @type {number}
+       */
+      const rotation = options.rotation !== undefined ? options.rotation : 0;
+
+      /**
+       * @type {number|import("../size.js").Size}
+       */
+      const scale = options.scale !== undefined ? options.scale : 1;
+
+      /**
+       * @type {boolean}
+       */
+      const rotateWithView =
+        options.rotateWithView !== undefined ? options.rotateWithView : false;
+
+      super({
+        opacity: opacity,
+        rotation: rotation,
+        scale: scale,
+        displacement:
+          options.displacement !== undefined ? options.displacement : [0, 0],
+        rotateWithView: rotateWithView,
+        declutterMode: options.declutterMode,
+      });
+
+      /**
+       * @private
+       * @type {Array<number>}
+       */
+      this.anchor_ = options.anchor !== undefined ? options.anchor : [0.5, 0.5];
+
+      /**
+       * @private
+       * @type {Array<number>|null}
+       */
+      this.normalizedAnchor_ = null;
+
+      /**
+       * @private
+       * @type {IconOrigin}
+       */
+      this.anchorOrigin_ =
+        options.anchorOrigin !== undefined ? options.anchorOrigin : 'top-left';
+
+      /**
+       * @private
+       * @type {IconAnchorUnits}
+       */
+      this.anchorXUnits_ =
+        options.anchorXUnits !== undefined ? options.anchorXUnits : 'fraction';
+
+      /**
+       * @private
+       * @type {IconAnchorUnits}
+       */
+      this.anchorYUnits_ =
+        options.anchorYUnits !== undefined ? options.anchorYUnits : 'fraction';
+
+      /**
+       * @private
+       * @type {?string}
+       */
+      this.crossOrigin_ =
+        options.crossOrigin !== undefined ? options.crossOrigin : null;
+
+      /**
+       * @private
+       * @type {ReferrerPolicy|undefined}
+       */
+      this.referrerPolicy_ = options.referrerPolicy;
+
+      const image = options.img !== undefined ? options.img : null;
+
+      let cacheKey = options.src;
+
+      assert(
+        !(cacheKey !== undefined && image),
+        '`image` and `src` cannot be provided at the same time',
+      );
+
+      if ((cacheKey === undefined || cacheKey.length === 0) && image) {
+        cacheKey =
+          /** @type {HTMLImageElement} */ (image).src ||
+          getUid(/** @type {Object} */ (image));
+      }
+      assert(
+        cacheKey !== undefined && cacheKey.length > 0,
+        'A defined and non-empty `src` or `image` must be provided',
+      );
+
+      assert(
+        !(
+          (options.width !== undefined || options.height !== undefined) &&
+          options.scale !== undefined
+        ),
+        '`width` or `height` cannot be provided together with `scale`',
+      );
+
+      let imageState;
+      if (options.src !== undefined) {
+        imageState = ImageState.IDLE;
+      } else if (image !== undefined) {
+        if ('complete' in /** @type {HTMLImageElement} */ (image)) {
+          if (/** @type {HTMLImageElement} */ (image).complete) {
+            imageState = /** @type {HTMLImageElement} */ (image).src
+              ? ImageState.LOADED
+              : ImageState.IDLE;
+          } else {
+            imageState = ImageState.LOADING;
+          }
+        } else {
+          imageState = ImageState.LOADED;
+        }
+      }
+
+      /**
+       * @private
+       * @type {import("../color.js").Color|null}
+       */
+      this.color_ = options.color !== undefined ? asArray(options.color) : null;
+
+      /**
+       * @private
+       * @type {import("./IconImage.js").default}
+       */
+      this.iconImage_ = get$3(
+        image,
+        /** @type {string} */ (cacheKey),
+        {
+          crossOrigin: this.crossOrigin_,
+          referrerPolicy: this.referrerPolicy_,
+        },
+        imageState,
+        this.color_,
+      );
+
+      /**
+       * @private
+       * @type {Array<number>}
+       */
+      this.offset_ = options.offset !== undefined ? options.offset : [0, 0];
+      /**
+       * @private
+       * @type {IconOrigin}
+       */
+      this.offsetOrigin_ =
+        options.offsetOrigin !== undefined ? options.offsetOrigin : 'top-left';
+
+      /**
+       * @private
+       * @type {Array<number>|null}
+       */
+      this.origin_ = null;
+
+      /**
+       * @private
+       * @type {import("../size.js").Size|null}
+       */
+      this.size_ = options.size !== undefined ? options.size : null;
+
+      /**
+       * @private
+       */
+      this.initialOptions_;
+
+      /**
+       * Calculate the scale if width or height were given.
+       */
+      if (options.width !== undefined || options.height !== undefined) {
+        let width, height;
+        if (options.size) {
+          [width, height] = options.size;
+        } else {
+          const image = this.getImage(1);
+          if (image.width && image.height) {
+            width = image.width;
+            height = image.height;
+          } else if (image instanceof HTMLImageElement) {
+            this.initialOptions_ = options;
+            const onload = () => {
+              this.unlistenImageChange(onload);
+              if (!this.initialOptions_) {
+                return;
+              }
+              const imageSize = this.iconImage_.getSize();
+              if (!imageSize) {
+                return;
+              }
+              this.setScale(
+                calculateScale(
+                  imageSize[0],
+                  imageSize[1],
+                  options.width,
+                  options.height,
+                ),
+              );
+            };
+            this.listenImageChange(onload);
+            return;
+          }
+        }
+        if (width !== undefined) {
+          this.setScale(
+            calculateScale(
+              width,
+              /** @type {number} */ (height),
+              options.width,
+              options.height,
+            ),
+          );
+        }
+      }
+    }
+
+    /**
+     * Clones the style. The underlying Image/HTMLCanvasElement is not cloned.
+     * @return {Icon} The cloned style.
+     * @api
+     * @override
+     */
+    clone() {
+      let scale, width, height;
+      if (this.initialOptions_) {
+        width = this.initialOptions_.width;
+        height = this.initialOptions_.height;
+      } else {
+        scale = this.getScale();
+        scale = Array.isArray(scale) ? scale.slice() : scale;
+      }
+      return new Icon({
+        anchor: this.anchor_.slice(),
+        anchorOrigin: this.anchorOrigin_,
+        anchorXUnits: this.anchorXUnits_,
+        anchorYUnits: this.anchorYUnits_,
+        color:
+          this.color_ && this.color_.slice
+            ? this.color_.slice()
+            : this.color_ || undefined,
+        crossOrigin: this.crossOrigin_,
+        referrerPolicy: this.referrerPolicy_,
+        offset: this.offset_.slice(),
+        offsetOrigin: this.offsetOrigin_,
+        opacity: this.getOpacity(),
+        rotateWithView: this.getRotateWithView(),
+        rotation: this.getRotation(),
+        scale,
+        width,
+        height,
+        size: this.size_ !== null ? this.size_.slice() : undefined,
+        src: this.getSrc(),
+        displacement: this.getDisplacement().slice(),
+        declutterMode: this.getDeclutterMode(),
+      });
+    }
+
+    /**
+     * Get the anchor point in pixels. The anchor determines the center point for the
+     * symbolizer.
+     * @return {Array<number>|null} Anchor.
+     * @api
+     * @override
+     */
+    getAnchor() {
+      let anchor = this.normalizedAnchor_;
+      if (!anchor) {
+        anchor = this.anchor_;
+        const size = this.getSize();
+        if (
+          this.anchorXUnits_ == 'fraction' ||
+          this.anchorYUnits_ == 'fraction'
+        ) {
+          if (!size) {
+            return null;
+          }
+          anchor = this.anchor_.slice();
+          if (this.anchorXUnits_ == 'fraction') {
+            anchor[0] *= size[0];
+          }
+          if (this.anchorYUnits_ == 'fraction') {
+            anchor[1] *= size[1];
+          }
+        }
+
+        if (this.anchorOrigin_ != 'top-left') {
+          if (!size) {
+            return null;
+          }
+          if (anchor === this.anchor_) {
+            anchor = this.anchor_.slice();
+          }
+          if (
+            this.anchorOrigin_ == 'top-right' ||
+            this.anchorOrigin_ == 'bottom-right'
+          ) {
+            anchor[0] = -anchor[0] + size[0];
+          }
+          if (
+            this.anchorOrigin_ == 'bottom-left' ||
+            this.anchorOrigin_ == 'bottom-right'
+          ) {
+            anchor[1] = -anchor[1] + size[1];
+          }
+        }
+        this.normalizedAnchor_ = anchor;
+      }
+      const displacement = this.getDisplacement();
+      const scale = this.getScaleArray();
+      // anchor is scaled by renderer but displacement should not be scaled
+      // so divide by scale here
+      return [
+        anchor[0] - displacement[0] / scale[0],
+        anchor[1] + displacement[1] / scale[1],
+      ];
+    }
+
+    /**
+     * Set the anchor point. The anchor determines the center point for the
+     * symbolizer.
+     *
+     * @param {Array<number>} anchor Anchor.
+     * @api
+     */
+    setAnchor(anchor) {
+      this.anchor_ = anchor;
+      this.normalizedAnchor_ = null;
+    }
+
+    /**
+     * Get the icon color.
+     * @return {import("../color.js").Color|null} Color.
+     * @api
+     */
+    getColor() {
+      return this.color_;
+    }
+
+    /**
+     * Set the icon color.
+     *
+     * Warning: Repeatedly setting the color on an icon style
+     * causes the icon image to be re-created each time. This can have a
+     * severe performance impact.
+     *
+     * @param {import("../color.js").Color|string|null|undefined} color Color.
+     */
+    setColor(color) {
+      const nextColor = color ? asArray(color) : null;
+      if (
+        this.color_ === nextColor ||
+        (this.color_ &&
+          nextColor &&
+          this.color_.length === nextColor.length &&
+          this.color_.every((value, index) => value === nextColor[index]))
+      ) {
+        // Discard if the color hasn't changed.
+        return;
+      }
+
+      this.color_ = nextColor;
+      const src = this.getSrc();
+      const image = src !== undefined ? null : this.getHitDetectionImage();
+      const imageState =
+        src !== undefined ? ImageState.IDLE : this.iconImage_.getImageState();
+      this.iconImage_ = get$3(
+        image,
+        src,
+        {
+          crossOrigin: this.crossOrigin_,
+          referrerPolicy: this.referrerPolicy_,
+        },
+        imageState,
+        this.color_,
+      );
+    }
+
+    /**
+     * Get the image icon.
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image or Canvas element. If the Icon
+     * style was configured with `src` or with a not let loaded `img`, an `ImageBitmap` will be returned.
+     * @api
+     * @override
+     */
+    getImage(pixelRatio) {
+      return this.iconImage_.getImage(pixelRatio);
+    }
+
+    /**
+     * Get the pixel ratio.
+     * @param {number} pixelRatio Pixel ratio.
+     * @return {number} The pixel ratio of the image.
+     * @api
+     * @override
+     */
+    getPixelRatio(pixelRatio) {
+      return this.iconImage_.getPixelRatio(pixelRatio);
+    }
+
+    /**
+     * @return {import("../size.js").Size|null} Image size.
+     * @override
+     */
+    getImageSize() {
+      return this.iconImage_.getSize();
+    }
+
+    /**
+     * @return {import("../ImageState.js").default} Image state.
+     * @override
+     */
+    getImageState() {
+      return this.iconImage_.getImageState();
+    }
+
+    /**
+     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image element.
+     * @override
+     */
+    getHitDetectionImage() {
+      return this.iconImage_.getHitDetectionImage();
+    }
+
+    /**
+     * Get the origin of the symbolizer.
+     * @return {Array<number>|null} Origin.
+     * @api
+     * @override
+     */
+    getOrigin() {
+      if (this.origin_) {
+        return this.origin_;
+      }
+      let offset = this.offset_;
+
+      if (this.offsetOrigin_ != 'top-left') {
+        const size = this.getSize();
+        const iconImageSize = this.iconImage_.getSize();
+        if (!size || !iconImageSize) {
+          return null;
+        }
+        offset = offset.slice();
+        if (
+          this.offsetOrigin_ == 'top-right' ||
+          this.offsetOrigin_ == 'bottom-right'
+        ) {
+          offset[0] = iconImageSize[0] - size[0] - offset[0];
+        }
+        if (
+          this.offsetOrigin_ == 'bottom-left' ||
+          this.offsetOrigin_ == 'bottom-right'
+        ) {
+          offset[1] = iconImageSize[1] - size[1] - offset[1];
+        }
+      }
+      this.origin_ = offset;
+      return this.origin_;
+    }
+
+    /**
+     * Get the image URL.
+     * @return {string|undefined} Image src.
+     * @api
+     */
+    getSrc() {
+      return this.iconImage_.getSrc();
+    }
+
+    /**
+     * Set the image URI
+     * @param {string} src Image source URI
+     * @api
+     */
+    setSrc(src) {
+      this.iconImage_ = get$3(
+        null,
+        src,
+        {
+          crossOrigin: this.crossOrigin_,
+          referrerPolicy: this.referrerPolicy_,
+        },
+        ImageState.IDLE,
+        this.color_,
+      );
+    }
+
+    /**
+     * Get the size of the icon (in pixels).
+     * @return {import("../size.js").Size|null} Image size.
+     * @api
+     * @override
+     */
+    getSize() {
+      return !this.size_ ? this.iconImage_.getSize() : this.size_;
+    }
+
+    /**
+     * Get the width of the icon (in pixels). Will return undefined when the icon image is not yet loaded.
+     * @return {number|undefined} Icon width (in pixels).
+     * @api
+     */
+    getWidth() {
+      const scale = this.getScaleArray();
+      if (this.size_) {
+        return this.size_[0] * scale[0];
+      }
+      if (this.iconImage_.getImageState() == ImageState.LOADED) {
+        const size = this.iconImage_.getSize();
+        if (size) {
+          return size[0] * scale[0];
+        }
+      }
+      return undefined;
+    }
+
+    /**
+     * Get the height of the icon (in pixels). Will return undefined when the icon image is not yet loaded.
+     * @return {number|undefined} Icon height (in pixels).
+     * @api
+     */
+    getHeight() {
+      const scale = this.getScaleArray();
+      if (this.size_) {
+        return this.size_[1] * scale[1];
+      }
+      if (this.iconImage_.getImageState() == ImageState.LOADED) {
+        const size = this.iconImage_.getSize();
+        if (size) {
+          return size[1] * scale[1];
+        }
+      }
+      return undefined;
+    }
+
+    /**
+     * Set the scale.
+     *
+     * @param {number|import("../size.js").Size} scale Scale.
+     * @api
+     * @override
+     */
+    setScale(scale) {
+      delete this.initialOptions_;
+      super.setScale(scale);
+    }
+
+    /**
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     * @override
+     */
+    listenImageChange(listener) {
+      this.iconImage_.addEventListener(
+        EventType.CHANGE,
+        /** @type {import("../events.js").ListenerFunction} */ (listener),
+      );
+    }
+
+    /**
+     * Load not yet loaded URI.
+     * When rendering a feature with an icon style, the vector renderer will
+     * automatically call this method. However, you might want to call this
+     * method yourself for preloading or other purposes.
+     * @api
+     * @override
+     */
+    load() {
+      this.iconImage_.load();
+    }
+
+    /**
+     * @param {function(import("../events/Event.js").default): void} listener Listener function.
+     * @override
+     */
+    unlistenImageChange(listener) {
+      this.iconImage_.removeEventListener(
+        EventType.CHANGE,
+        /** @type {import("../events.js").ListenerFunction} */ (listener),
+      );
+    }
+
+    /**
+     * @override
+     */
+    ready() {
+      return this.iconImage_.ready();
+    }
+  }
+
+  /**
+   * @module ol/style/Stroke
+   */
+
+  /**
+   * @typedef {Object} Options
+   * @property {import("../color.js").Color|import("../colorlike.js").ColorLike} [color] A color, gradient or pattern.
+   * See {@link module:ol/color~Color} and {@link module:ol/colorlike~ColorLike} for possible formats.
+   * Default null; if null, the Canvas/renderer default black will be used.
+   * @property {CanvasLineCap} [lineCap='round'] Line cap style: `butt`, `round`, or `square`.
+   * @property {CanvasLineJoin} [lineJoin='round'] Line join style: `bevel`, `round`, or `miter`.
+   * @property {Array<number>} [lineDash] Line dash pattern. Default is `null` (no dash).
+   * @property {number} [lineDashOffset=0] Line dash offset.
+   * @property {number} [miterLimit=10] Miter limit.
+   * @property {number} [offset] Line offset in pixels along the normal. A positive value offsets the line to the right,
+   * relative to the direction of the line. Default is `undefined` (no offset).
+   * @property {number} [width] Width.
+   */
+
+  /**
+   * @classdesc
+   * Set stroke style for vector features.
+   * Note that the defaults given are the Canvas defaults, which will be used if
+   * option is not defined. The `get` functions return whatever was entered in
+   * the options; they will not return the default.
+   * @api
+   */
+  class Stroke {
+    /**
+     * @param {Options} [options] Options.
+     */
+    constructor(options) {
+      options = options || {};
+
+      /**
+       * @private
+       * @type {import("../color.js").Color|import("../colorlike.js").ColorLike|null}
+       */
+      this.color_ = options.color !== undefined ? options.color : null;
+
+      /**
+       * @private
+       * @type {CanvasLineCap|undefined}
+       */
+      this.lineCap_ = options.lineCap;
+
+      /**
+       * @private
+       * @type {Array<number>|null}
+       */
+      this.lineDash_ = options.lineDash !== undefined ? options.lineDash : null;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.lineDashOffset_ = options.lineDashOffset;
+
+      /**
+       * @private
+       * @type {CanvasLineJoin|undefined}
+       */
+      this.lineJoin_ = options.lineJoin;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.miterLimit_ = options.miterLimit;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.offset_ = options.offset;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.width_ = options.width;
+    }
+
+    /**
+     * Clones the style.
+     * @return {Stroke} The cloned style.
+     * @api
+     */
+    clone() {
+      const color = this.getColor();
+      return new Stroke({
+        color: Array.isArray(color) ? color.slice() : color || undefined,
+        lineCap: this.getLineCap(),
+        lineDash: this.getLineDash()?.slice(),
+        lineDashOffset: this.getLineDashOffset(),
+        lineJoin: this.getLineJoin(),
+        miterLimit: this.getMiterLimit(),
+        offset: this.getOffset(),
+        width: this.getWidth(),
+      });
+    }
+
+    /**
+     * Get the stroke color.
+     * @return {import("../color.js").Color|import("../colorlike.js").ColorLike|null} Color.
+     * @api
+     */
+    getColor() {
+      return this.color_;
+    }
+
+    /**
+     * Get the line cap type for the stroke.
+     * @return {CanvasLineCap|undefined} Line cap.
+     * @api
+     */
+    getLineCap() {
+      return this.lineCap_;
+    }
+
+    /**
+     * Get the line dash style for the stroke.
+     * @return {Array<number>|null} Line dash.
+     * @api
+     */
+    getLineDash() {
+      return this.lineDash_;
+    }
+
+    /**
+     * Get the line dash offset for the stroke.
+     * @return {number|undefined} Line dash offset.
+     * @api
+     */
+    getLineDashOffset() {
+      return this.lineDashOffset_;
+    }
+
+    /**
+     * Get the line join type for the stroke.
+     * @return {CanvasLineJoin|undefined} Line join.
+     * @api
+     */
+    getLineJoin() {
+      return this.lineJoin_;
+    }
+
+    /**
+     * Get the miter limit for the stroke.
+     * @return {number|undefined} Miter limit.
+     * @api
+     */
+    getMiterLimit() {
+      return this.miterLimit_;
+    }
+
+    /**
+     * Get the line offset in pixels.
+     * @return {number|undefined} Offset.
+     * @api
+     */
+    getOffset() {
+      return this.offset_;
+    }
+
+    /**
+     * Get the stroke width.
+     * @return {number|undefined} Width.
+     * @api
+     */
+    getWidth() {
+      return this.width_;
+    }
+
+    /**
+     * Set the color.
+     *
+     * @param {import("../color.js").Color|import("../colorlike.js").ColorLike} color Color.
+     * @api
+     */
+    setColor(color) {
+      this.color_ = color;
+    }
+
+    /**
+     * Set the line cap.
+     *
+     * @param {CanvasLineCap|undefined} lineCap Line cap.
+     * @api
+     */
+    setLineCap(lineCap) {
+      this.lineCap_ = lineCap;
+    }
+
+    /**
+     * Set the line dash.
+     *
+     * @param {Array<number>|null} lineDash Line dash.
+     * @api
+     */
+    setLineDash(lineDash) {
+      this.lineDash_ = lineDash;
+    }
+
+    /**
+     * Set the line dash offset.
+     *
+     * @param {number|undefined} lineDashOffset Line dash offset.
+     * @api
+     */
+    setLineDashOffset(lineDashOffset) {
+      this.lineDashOffset_ = lineDashOffset;
+    }
+
+    /**
+     * Set the line join.
+     *
+     * @param {CanvasLineJoin|undefined} lineJoin Line join.
+     * @api
+     */
+    setLineJoin(lineJoin) {
+      this.lineJoin_ = lineJoin;
+    }
+
+    /**
+     * Set the miter limit.
+     *
+     * @param {number|undefined} miterLimit Miter limit.
+     * @api
+     */
+    setMiterLimit(miterLimit) {
+      this.miterLimit_ = miterLimit;
+    }
+
+    /**
+     * Set the line offset in pixels.
+     *
+     * @param {number|undefined} offset Offset.
+     * @api
+     */
+    setOffset(offset) {
+      this.offset_ = offset;
+    }
+
+    /**
+     * Set the width.
+     *
+     * @param {number|undefined} width Width.
+     * @api
+     */
+    setWidth(width) {
+      this.width_ = width;
+    }
+  }
+
+  /**
+   * @module ol/style/Style
+   */
+
+
+  /**
+   * Defines how symbols and text are decluttered on layers ith `declutter` set to `true`
+   * **declutter**: Overlapping symbols and text are decluttered.
+   * **obstacle**: Symbols and text are rendered, but serve as obstacle for subsequent attempts
+   *   to place a symbol or text at the same location.
+   * **none**: No decluttering is done.
+   *
+   * @typedef {"declutter"|"obstacle"|"none"} DeclutterMode
+   */
+
+  /**
+   * A function that takes a {@link module:ol/Feature~Feature} and a `{number}`
+   * representing the view's resolution. The function should return a
+   * {@link module:ol/style/Style~Style} or an array of them. This way e.g. a
+   * vector layer can be styled. If the function returns `undefined`, the
+   * feature will not be rendered.
+   *
+   * @typedef {function(import("../Feature.js").FeatureLike, number):(Style|Array<Style>|void)} StyleFunction
+   */
+
+  /**
+   * A {@link Style}, an array of {@link Style}, or a {@link StyleFunction}.
+   * @typedef {Style|Array<Style>|StyleFunction} StyleLike
+   */
+
+  /**
+   * A function that takes a {@link module:ol/Feature~Feature} as argument and returns an
+   * {@link module:ol/geom/Geometry~Geometry} that will be rendered and styled for the feature.
+   *
+   * @typedef {function(import("../Feature.js").FeatureLike):
+   *     (import("../geom/Geometry.js").default|import("../render/Feature.js").default|undefined)} GeometryFunction
+   */
+
+  /**
+   * Custom renderer function. Takes two arguments:
+   *
+   * 1. The pixel coordinates of the geometry in GeoJSON notation.
+   * 2. The {@link module:ol/render~State} of the layer renderer.
+   *
+   * @typedef {function((import("../coordinate.js").Coordinate|Array<import("../coordinate.js").Coordinate>|Array<Array<import("../coordinate.js").Coordinate>>|Array<Array<Array<import("../coordinate.js").Coordinate>>>),import("../render.js").State): void} RenderFunction
+   */
+
+  /**
+   * @typedef {Object} Options
+   * @property {string|import("../geom/Geometry.js").default|GeometryFunction} [geometry] Feature property or geometry
+   * or function returning a geometry to render for this style.
+   * @property {import("./Fill.js").default} [fill] Fill style.
+   * @property {import("./Image.js").default} [image] Image style.
+   * @property {RenderFunction} [renderer] Custom renderer. When configured, `fill`, `stroke` and `image` will be
+   * ignored, and the provided function will be called with each render frame for each geometry.
+   * @property {RenderFunction} [hitDetectionRenderer] Custom renderer for hit detection. If provided will be used
+   * in hit detection rendering.
+   * @property {import("./Stroke.js").default} [stroke] Stroke style.
+   * @property {import("./Text.js").default} [text] Text style.
+   * @property {number} [zIndex] Z index.
+   */
+
+  /**
+   * @classdesc
+   * Container for vector feature rendering styles. Any changes made to the style
+   * or its children through `set*()` methods will not take effect until the
+   * feature or layer that uses the style is re-rendered.
+   *
+   * ## Feature styles
+   *
+   * If no style is defined, the following default style is used:
+   * ```js
+   *  import {Circle, Fill, Stroke, Style} from 'ol/style.js';
+   *
+   *  const fill = new Fill({
+   *    color: 'rgba(255,255,255,0.4)',
+   *  });
+   *  const stroke = new Stroke({
+   *    color: '#3399CC',
+   *    width: 1.25,
+   *  });
+   *  const styles = [
+   *    new Style({
+   *      image: new Circle({
+   *        fill: fill,
+   *        stroke: stroke,
+   *        radius: 5,
+   *      }),
+   *      fill: fill,
+   *      stroke: stroke,
+   *    }),
+   *  ];
+   * ```
+   *
+   * A separate editing style has the following defaults:
+   * ```js
+   *  import {Circle, Fill, Stroke, Style} from 'ol/style.js';
+   *
+   *  const styles = {};
+   *  const white = [255, 255, 255, 1];
+   *  const blue = [0, 153, 255, 1];
+   *  const width = 3;
+   *  styles['Polygon'] = [
+   *    new Style({
+   *      fill: new Fill({
+   *        color: [255, 255, 255, 0.5],
+   *      }),
+   *    }),
+   *  ];
+   *  styles['MultiPolygon'] =
+   *      styles['Polygon'];
+   *  styles['LineString'] = [
+   *    new Style({
+   *      stroke: new Stroke({
+   *        color: white,
+   *        width: width + 2,
+   *      }),
+   *    }),
+   *    new Style({
+   *      stroke: new Stroke({
+   *        color: blue,
+   *        width: width,
+   *      }),
+   *    }),
+   *  ];
+   *  styles['MultiLineString'] = styles['LineString'];
+   *
+   *  styles['Circle'] = styles['Polygon'].concat(
+   *    styles['LineString']
+   *  );
+   *
+   *  styles['Point'] = [
+   *    new Style({
+   *      image: new Circle({
+   *        radius: width * 2,
+   *        fill: new Fill({
+   *          color: blue,
+   *        }),
+   *        stroke: new Stroke({
+   *          color: white,
+   *          width: width / 2,
+   *        }),
+   *      }),
+   *      zIndex: Infinity,
+   *    }),
+   *  ];
+   *  styles['MultiPoint'] =
+   *      styles['Point'];
+   *  styles['GeometryCollection'] =
+   *      styles['Polygon'].concat(
+   *          styles['LineString'],
+   *          styles['Point']
+   *      );
+   * ```
+   *
+   * @api
+   */
+  class Style {
+    /**
+     * @param {Options} [options] Style options.
+     */
+    constructor(options) {
+      options = options || {};
+
+      /**
+       * @private
+       * @type {string|import("../geom/Geometry.js").default|GeometryFunction|null}
+       */
+      this.geometry_ = null;
+
+      /**
+       * @private
+       * @type {!GeometryFunction}
+       */
+      this.geometryFunction_ = defaultGeometryFunction;
+
+      if (options.geometry !== undefined) {
+        this.setGeometry(options.geometry);
+      }
+
+      /**
+       * @private
+       * @type {import("./Fill.js").default|null}
+       */
+      this.fill_ = options.fill !== undefined ? options.fill : null;
+
+      /**
+       * @private
+       * @type {import("./Image.js").default|null}
+       */
+      this.image_ = options.image !== undefined ? options.image : null;
+
+      /**
+       * @private
+       * @type {RenderFunction|null}
+       */
+      this.renderer_ = options.renderer !== undefined ? options.renderer : null;
+
+      /**
+       * @private
+       * @type {RenderFunction|null}
+       */
+      this.hitDetectionRenderer_ =
+        options.hitDetectionRenderer !== undefined
+          ? options.hitDetectionRenderer
+          : null;
+
+      /**
+       * @private
+       * @type {import("./Stroke.js").default|null}
+       */
+      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
+
+      /**
+       * @private
+       * @type {import("./Text.js").default|null}
+       */
+      this.text_ = options.text !== undefined ? options.text : null;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.zIndex_ = options.zIndex;
+    }
+
+    /**
+     * Clones the style.
+     * @return {Style} The cloned style.
+     * @api
+     */
+    clone() {
+      let geometry = this.getGeometry();
+      if (geometry && typeof geometry === 'object') {
+        geometry = /** @type {import("../geom/Geometry.js").default} */ (
+          geometry
+        ).clone();
+      }
+      return new Style({
+        geometry: geometry ?? undefined,
+        fill: this.getFill()?.clone(),
+        image: this.getImage()?.clone(),
+        renderer: this.getRenderer() ?? undefined,
+        stroke: this.getStroke()?.clone(),
+        text: this.getText()?.clone(),
+        zIndex: this.getZIndex(),
+      });
+    }
+
+    /**
+     * Get the custom renderer function that was configured with
+     * {@link #setRenderer} or the `renderer` constructor option.
+     * @return {RenderFunction|null} Custom renderer function.
+     * @api
+     */
+    getRenderer() {
+      return this.renderer_;
+    }
+
+    /**
+     * Sets a custom renderer function for this style. When set, `fill`, `stroke`
+     * and `image` options of the style will be ignored.
+     * @param {RenderFunction|null} renderer Custom renderer function.
+     * @api
+     */
+    setRenderer(renderer) {
+      this.renderer_ = renderer;
+    }
+
+    /**
+     * Sets a custom renderer function for this style used
+     * in hit detection.
+     * @param {RenderFunction|null} renderer Custom renderer function.
+     * @api
+     */
+    setHitDetectionRenderer(renderer) {
+      this.hitDetectionRenderer_ = renderer;
+    }
+
+    /**
+     * Get the custom renderer function that was configured with
+     * {@link #setHitDetectionRenderer} or the `hitDetectionRenderer` constructor option.
+     * @return {RenderFunction|null} Custom renderer function.
+     * @api
+     */
+    getHitDetectionRenderer() {
+      return this.hitDetectionRenderer_;
+    }
+
+    /**
+     * Get the geometry to be rendered.
+     * @return {string|import("../geom/Geometry.js").default|GeometryFunction|null}
+     * Feature property or geometry or function that returns the geometry that will
+     * be rendered with this style.
+     * @api
+     */
+    getGeometry() {
+      return this.geometry_;
+    }
+
+    /**
+     * Get the function used to generate a geometry for rendering.
+     * @return {!GeometryFunction} Function that is called with a feature
+     * and returns the geometry to render instead of the feature's geometry.
+     * @api
+     */
+    getGeometryFunction() {
+      return this.geometryFunction_;
+    }
+
+    /**
+     * Get the fill style.
+     * @return {import("./Fill.js").default|null} Fill style.
+     * @api
+     */
+    getFill() {
+      return this.fill_;
+    }
+
+    /**
+     * Set the fill style.
+     * @param {import("./Fill.js").default|null} fill Fill style.
+     * @api
+     */
+    setFill(fill) {
+      this.fill_ = fill;
+    }
+
+    /**
+     * Get the image style.
+     * @return {import("./Image.js").default|null} Image style.
+     * @api
+     */
+    getImage() {
+      return this.image_;
+    }
+
+    /**
+     * Set the image style.
+     * @param {import("./Image.js").default} image Image style.
+     * @api
+     */
+    setImage(image) {
+      this.image_ = image;
+    }
+
+    /**
+     * Get the stroke style.
+     * @return {import("./Stroke.js").default|null} Stroke style.
+     * @api
+     */
+    getStroke() {
+      return this.stroke_;
+    }
+
+    /**
+     * Set the stroke style.
+     * @param {import("./Stroke.js").default|null} stroke Stroke style.
+     * @api
+     */
+    setStroke(stroke) {
+      this.stroke_ = stroke;
+    }
+
+    /**
+     * Get the text style.
+     * @return {import("./Text.js").default|null} Text style.
+     * @api
+     */
+    getText() {
+      return this.text_;
+    }
+
+    /**
+     * Set the text style.
+     * @param {import("./Text.js").default|null} text Text style.
+     * @api
+     */
+    setText(text) {
+      this.text_ = text;
+    }
+
+    /**
+     * Get the z-index for the style.
+     * @return {number|undefined} ZIndex.
+     * @api
+     */
+    getZIndex() {
+      return this.zIndex_;
+    }
+
+    /**
+     * Set a geometry that is rendered instead of the feature's geometry.
+     *
+     * @param {string|import("../geom/Geometry.js").default|GeometryFunction|null} geometry
+     *     Feature property or geometry or function returning a geometry to render
+     *     for this style.
+     * @api
+     */
+    setGeometry(geometry) {
+      if (typeof geometry === 'function') {
+        this.geometryFunction_ = geometry;
+      } else if (typeof geometry === 'string') {
+        this.geometryFunction_ = function (feature) {
+          return /** @type {import("../geom/Geometry.js").default} */ (
+            feature.get(geometry)
+          );
+        };
+      } else if (!geometry) {
+        this.geometryFunction_ = defaultGeometryFunction;
+      } else if (geometry !== undefined) {
+        this.geometryFunction_ = function () {
+          return /** @type {import("../geom/Geometry.js").default} */ (geometry);
+        };
+      }
+      this.geometry_ = geometry;
+    }
+
+    /**
+     * Set the z-index.
+     *
+     * @param {number|undefined} zIndex ZIndex.
+     * @api
+     */
+    setZIndex(zIndex) {
+      this.zIndex_ = zIndex;
+    }
+  }
+
+  /**
+   * Convert the provided object into a style function.  Functions passed through
+   * unchanged.  Arrays of Style or single style objects wrapped in a
+   * new style function.
+   * @param {StyleFunction|Array<Style>|Style} obj
+   *     A style function, a single style, or an array of styles.
+   * @return {StyleFunction} A style function.
+   */
+  function toFunction(obj) {
+    let styleFunction;
+
+    if (typeof obj === 'function') {
+      styleFunction = obj;
+    } else {
+      /**
+       * @type {Array<Style>}
+       */
+      let styles;
+      if (Array.isArray(obj)) {
+        styles = obj;
+      } else {
+        assert(
+          typeof (/** @type {?} */ (obj).getZIndex) === 'function',
+          'Expected an `Style` or an array of `Style`',
+        );
+        const style = /** @type {Style} */ (obj);
+        styles = [style];
+      }
+      styleFunction = function () {
+        return styles;
+      };
+    }
+    return styleFunction;
+  }
+
+  /**
+   * @type {Array<Style>|null}
+   */
+  let defaultStyles = null;
+
+  /**
+   * @param {import("../Feature.js").FeatureLike} feature Feature.
+   * @param {number} resolution Resolution.
+   * @return {Array<Style>} Style.
+   */
+  function createDefaultStyle(feature, resolution) {
+    // We don't use an immediately-invoked function
+    // and a closure so we don't get an error at script evaluation time in
+    // browsers that do not support Canvas. (import("./Circle.js").CircleStyle does
+    // canvas.getContext('2d') at construction time, which will cause an.error
+    // in such browsers.)
+    if (!defaultStyles) {
+      const fill = new Fill({
+        color: 'rgba(255,255,255,0.4)',
+      });
+      const stroke = new Stroke({
+        color: '#3399CC',
+        width: 1.25,
+      });
+      defaultStyles = [
+        new Style({
+          image: new CircleStyle({
+            fill: fill,
+            stroke: stroke,
+            radius: 5,
+          }),
+          fill: fill,
+          stroke: stroke,
+        }),
+      ];
+    }
+    return defaultStyles;
+  }
+
+  /**
+   * Function that is called with a feature and returns its default geometry.
+   * @param {import("../Feature.js").FeatureLike} feature Feature to get the geometry for.
+   * @return {import("../geom/Geometry.js").default|import("../render/Feature.js").default|undefined} Geometry to render.
+   */
+  function defaultGeometryFunction(feature) {
+    return feature.getGeometry();
+  }
+
+  /**
+   * @module ol/style/Text
+   */
+
+  /**
+   * @typedef {'point' | 'line'} TextPlacement
+   * Default text placement is `'point'`. Note that
+   * `'line'` requires the underlying geometry to be a {@link module:ol/geom/LineString~LineString},
+   * {@link module:ol/geom/Polygon~Polygon}, {@link module:ol/geom/MultiLineString~MultiLineString} or
+   * {@link module:ol/geom/MultiPolygon~MultiPolygon}.
+   */
+
+  /**
+   * @typedef {'left' | 'center' | 'right'} TextJustify
+   */
+
+  /**
+   * The default fill color to use if no fill was set at construction time; a
+   * blackish `#333`.
+   *
+   * @const {string}
+   */
+  const DEFAULT_FILL_COLOR = '#333';
+
+  /**
+   * @typedef {Object} Options
+   * @property {string} [font] Font style as CSS `font` value, see:
+   * https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/font. Default is `'10px sans-serif'`
+   * @property {number} [maxAngle=Math.PI/4] When `placement` is set to `'line'`, allow a maximum angle between adjacent characters.
+   * The expected value is in radians, and the default is 45° (`Math.PI / 4`).
+   * @property {number} [offsetX=0] Horizontal text offset in pixels. A positive will shift the text right.
+   * @property {number} [offsetY=0] Vertical text offset in pixels. A positive will shift the text down.
+   * @property {boolean} [overflow=false] For polygon labels or when `placement` is set to `'line'`, allow text to exceed
+   * the width of the polygon at the label position or the length of the path that it follows.
+   * @property {TextPlacement} [placement='point'] Text placement.
+   * @property {number} [repeat] Repeat interval. When set, the text will be repeated at this interval, which specifies
+   * the distance between two text anchors in pixels. Only available when `placement` is set to `'line'`. Overrides 'textAlign'.
+   * @property {number|import("../size.js").Size} [scale] Scale.
+   * @property {boolean} [rotateWithView=false] Whether to rotate the text with the view.
+   * @property {boolean} [keepUpright=true] Whether the text can be rotated 180° to prevent being rendered upside down.
+   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
+   * @property {string|Array<string>} [text] Text content or rich text content. For plain text provide a string, which can
+   * contain line breaks (`\n`). For rich text provide an array of text/font tuples. A tuple consists of the text to
+   * render and the font to use (or `''` to use the text style's font). A line break has to be a separate tuple (i.e. `'\n', ''`).
+   * **Example:** `['foo', 'bold 10px sans-serif', ' bar', 'italic 10px sans-serif', ' baz', '']` will yield "**foo** *bar* baz".
+   * **Note:** Rich text is not supported for `placement: 'line'` or the immediate rendering API.
+   * @property {CanvasTextAlign} [textAlign] Text alignment. Possible values: `'left'`, `'right'`, `'center'`, `'end'` or `'start'`.
+   * Default is `'center'` for `placement: 'point'`. For `placement: 'line'`, the default is to let the renderer choose a
+   * placement where `maxAngle` is not exceeded.
+   * @property {TextJustify} [justify] Text justification within the text box.
+   * If not set, text is justified towards the `textAlign` anchor.
+   * Otherwise, use options `'left'`, `'center'`, or `'right'` to justify the text within the text box.
+   * **Note:** `justify` is ignored for immediate rendering and also for `placement: 'line'`.
+   * @property {CanvasTextBaseline} [textBaseline='middle'] Text base line. Possible values: `'bottom'`, `'top'`, `'middle'`, `'alphabetic'`,
+   * `'hanging'`, `'ideographic'`.
+   * @property {import("./Fill.js").default|null} [fill] Fill style. If none is provided, we'll use a dark fill-style (#333). Specify `null` for no fill.
+   * @property {import("./Stroke.js").default} [stroke] Stroke style.
+   * @property {import("./Fill.js").default} [backgroundFill] Fill style for the text background when `placement` is
+   * `'point'`. Default is no fill.
+   * @property {import("./Stroke.js").default} [backgroundStroke] Stroke style for the text background  when `placement`
+   * is `'point'`. Default is no stroke.
+   * @property {Array<number>} [padding=[0, 0, 0, 0]] Padding in pixels around the text for decluttering and background. The order of
+   * values in the array is `[top, right, bottom, left]`.
+   * @property {import('../style/Style.js').DeclutterMode} [declutterMode] Declutter mode: `declutter`, `obstacle`, `none`
+   */
+
+  /**
+   * @classdesc
+   * Set text style for vector features.
+   * @api
+   */
+  class Text {
+    /**
+     * @param {Options} [options] Options.
+     */
+    constructor(options) {
+      options = options || {};
+
+      /**
+       * @private
+       * @type {string|undefined}
+       */
+      this.font_ = options.font;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.rotation_ = options.rotation;
+
+      /**
+       * @private
+       * @type {boolean|undefined}
+       */
+      this.rotateWithView_ = options.rotateWithView;
+
+      /**
+       * @private
+       * @type {boolean|undefined}
+       */
+      this.keepUpright_ = options.keepUpright;
+
+      /**
+       * @private
+       * @type {number|import("../size.js").Size|undefined}
+       */
+      this.scale_ = options.scale;
+
+      /**
+       * @private
+       * @type {import("../size.js").Size}
+       */
+      this.scaleArray_ = toSize(options.scale !== undefined ? options.scale : 1);
+
+      /**
+       * @private
+       * @type {string|Array<string>|undefined}
+       */
+      this.text_ = options.text;
+
+      /**
+       * @private
+       * @type {CanvasTextAlign|undefined}
+       */
+      this.textAlign_ = options.textAlign;
+
+      /**
+       * @private
+       * @type {TextJustify|undefined}
+       */
+      this.justify_ = options.justify;
+
+      /**
+       * @private
+       * @type {number|undefined}
+       */
+      this.repeat_ = options.repeat;
+
+      /**
+       * @private
+       * @type {CanvasTextBaseline|undefined}
+       */
+      this.textBaseline_ = options.textBaseline;
+
+      /**
+       * @private
+       * @type {import("./Fill.js").default|null}
+       */
+      this.fill_ =
+        options.fill !== undefined
+          ? options.fill
+          : new Fill({color: DEFAULT_FILL_COLOR});
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.maxAngle_ =
+        options.maxAngle !== undefined ? options.maxAngle : Math.PI / 4;
+
+      /**
+       * @private
+       * @type {TextPlacement}
+       */
+      this.placement_ =
+        options.placement !== undefined ? options.placement : 'point';
+
+      /**
+       * @private
+       * @type {boolean}
+       */
+      this.overflow_ = !!options.overflow;
+
+      /**
+       * @private
+       * @type {import("./Stroke.js").default|null}
+       */
+      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.offsetX_ = options.offsetX !== undefined ? options.offsetX : 0;
+
+      /**
+       * @private
+       * @type {number}
+       */
+      this.offsetY_ = options.offsetY !== undefined ? options.offsetY : 0;
+
+      /**
+       * @private
+       * @type {import("./Fill.js").default|null}
+       */
+      this.backgroundFill_ = options.backgroundFill
+        ? options.backgroundFill
+        : null;
+
+      /**
+       * @private
+       * @type {import("./Stroke.js").default|null}
+       */
+      this.backgroundStroke_ = options.backgroundStroke
+        ? options.backgroundStroke
+        : null;
+
+      /**
+       * @private
+       * @type {Array<number>|null}
+       */
+      this.padding_ = options.padding === undefined ? null : options.padding;
+
+      /**
+       * @private
+       * @type {import('../style/Style.js').DeclutterMode|undefined}
+       */
+      this.declutterMode_ = options.declutterMode;
+    }
+
+    /**
+     * Clones the style.
+     * @return {Text} The cloned style.
+     * @api
+     */
+    clone() {
+      const scale = this.getScale();
+      return new Text({
+        font: this.getFont(),
+        placement: this.getPlacement(),
+        repeat: this.getRepeat(),
+        maxAngle: this.getMaxAngle(),
+        overflow: this.getOverflow(),
+        rotation: this.getRotation(),
+        rotateWithView: this.getRotateWithView(),
+        keepUpright: this.getKeepUpright(),
+        scale: Array.isArray(scale) ? scale.slice() : scale,
+        text: this.getText(),
+        textAlign: this.getTextAlign(),
+        justify: this.getJustify(),
+        textBaseline: this.getTextBaseline(),
+        fill:
+          this.getFill() instanceof Fill
+            ? /** @type {Fill} */ (this.getFill()).clone()
+            : this.getFill(),
+        stroke: this.getStroke()?.clone(),
+        offsetX: this.getOffsetX(),
+        offsetY: this.getOffsetY(),
+        backgroundFill: this.getBackgroundFill()?.clone(),
+        backgroundStroke: this.getBackgroundStroke()?.clone(),
+        padding: this.getPadding() || undefined,
+        declutterMode: this.getDeclutterMode(),
+      });
+    }
+
+    /**
+     * Get the `overflow` configuration.
+     * @return {boolean} Let text overflow the length of the path they follow.
+     * @api
+     */
+    getOverflow() {
+      return this.overflow_;
+    }
+
+    /**
+     * Get the font name.
+     * @return {string|undefined} Font.
+     * @api
+     */
+    getFont() {
+      return this.font_;
+    }
+
+    /**
+     * Get the maximum angle between adjacent characters.
+     * @return {number} Angle in radians.
+     * @api
+     */
+    getMaxAngle() {
+      return this.maxAngle_;
+    }
+
+    /**
+     * Get the label placement.
+     * @return {TextPlacement} Text placement.
+     * @api
+     */
+    getPlacement() {
+      return this.placement_;
+    }
+
+    /**
+     * Get the repeat interval of the text.
+     * @return {number|undefined} Repeat interval in pixels.
+     * @api
+     */
+    getRepeat() {
+      return this.repeat_;
+    }
+
+    /**
+     * Get the x-offset for the text.
+     * @return {number} Horizontal text offset.
+     * @api
+     */
+    getOffsetX() {
+      return this.offsetX_;
+    }
+
+    /**
+     * Get the y-offset for the text.
+     * @return {number} Vertical text offset.
+     * @api
+     */
+    getOffsetY() {
+      return this.offsetY_;
+    }
+
+    /**
+     * Get the fill style for the text.
+     * @return {import("./Fill.js").default|null} Fill style.
+     * @api
+     */
+    getFill() {
+      return this.fill_;
+    }
+
+    /**
+     * Determine whether the text rotates with the map.
+     * @return {boolean|undefined} Rotate with map.
+     * @api
+     */
+    getRotateWithView() {
+      return this.rotateWithView_;
+    }
+
+    /**
+     * Determine whether the text can be rendered upside down.
+     * @return {boolean|undefined} Keep text upright.
+     * @api
+     */
+    getKeepUpright() {
+      return this.keepUpright_;
+    }
+
+    /**
+     * Get the text rotation.
+     * @return {number|undefined} Rotation.
+     * @api
+     */
+    getRotation() {
+      return this.rotation_;
+    }
+
+    /**
+     * Get the text scale.
+     * @return {number|import("../size.js").Size|undefined} Scale.
+     * @api
+     */
+    getScale() {
+      return this.scale_;
+    }
+
+    /**
+     * Get the symbolizer scale array.
+     * @return {import("../size.js").Size} Scale array.
+     */
+    getScaleArray() {
+      return this.scaleArray_;
+    }
+
+    /**
+     * Get the stroke style for the text.
+     * @return {import("./Stroke.js").default|null} Stroke style.
+     * @api
+     */
+    getStroke() {
+      return this.stroke_;
+    }
+
+    /**
+     * Get the text to be rendered.
+     * @return {string|Array<string>|undefined} Text.
+     * @api
+     */
+    getText() {
+      return this.text_;
+    }
+
+    /**
+     * Get the text alignment.
+     * @return {CanvasTextAlign|undefined} Text align.
+     * @api
+     */
+    getTextAlign() {
+      return this.textAlign_;
+    }
+
+    /**
+     * Get the justification.
+     * @return {TextJustify|undefined} Justification.
+     * @api
+     */
+    getJustify() {
+      return this.justify_;
+    }
+
+    /**
+     * Get the text baseline.
+     * @return {CanvasTextBaseline|undefined} Text baseline.
+     * @api
+     */
+    getTextBaseline() {
+      return this.textBaseline_;
+    }
+
+    /**
+     * Get the background fill style for the text.
+     * @return {import("./Fill.js").default|null} Fill style.
+     * @api
+     */
+    getBackgroundFill() {
+      return this.backgroundFill_;
+    }
+
+    /**
+     * Get the background stroke style for the text.
+     * @return {import("./Stroke.js").default|null} Stroke style.
+     * @api
+     */
+    getBackgroundStroke() {
+      return this.backgroundStroke_;
+    }
+
+    /**
+     * Get the padding for the text.
+     * @return {Array<number>|null} Padding.
+     * @api
+     */
+    getPadding() {
+      return this.padding_;
+    }
+
+    /**
+     * Get the declutter mode of the shape
+     * @return {import("./Style.js").DeclutterMode|undefined} Shape's declutter mode
+     * @api
+     */
+    getDeclutterMode() {
+      return this.declutterMode_;
+    }
+
+    /**
+     * Set the `overflow` property.
+     *
+     * @param {boolean} overflow Let text overflow the path that it follows.
+     * @api
+     */
+    setOverflow(overflow) {
+      this.overflow_ = overflow;
+    }
+
+    /**
+     * Set the font.
+     *
+     * @param {string|undefined} font Font.
+     * @api
+     */
+    setFont(font) {
+      this.font_ = font;
+    }
+
+    /**
+     * Set the maximum angle between adjacent characters.
+     *
+     * @param {number} maxAngle Angle in radians.
+     * @api
+     */
+    setMaxAngle(maxAngle) {
+      this.maxAngle_ = maxAngle;
+    }
+
+    /**
+     * Set the x offset.
+     *
+     * @param {number} offsetX Horizontal text offset.
+     * @api
+     */
+    setOffsetX(offsetX) {
+      this.offsetX_ = offsetX;
+    }
+
+    /**
+     * Set the y offset.
+     *
+     * @param {number} offsetY Vertical text offset.
+     * @api
+     */
+    setOffsetY(offsetY) {
+      this.offsetY_ = offsetY;
+    }
+
+    /**
+     * Set the text placement.
+     *
+     * @param {TextPlacement} placement Placement.
+     * @api
+     */
+    setPlacement(placement) {
+      this.placement_ = placement;
+    }
+
+    /**
+     * Set the repeat interval of the text.
+     * @param {number|undefined} [repeat] Repeat interval in pixels.
+     * @api
+     */
+    setRepeat(repeat) {
+      this.repeat_ = repeat;
+    }
+
+    /**
+     * Set whether to rotate the text with the view.
+     *
+     * @param {boolean} rotateWithView Rotate with map.
+     * @api
+     */
+    setRotateWithView(rotateWithView) {
+      this.rotateWithView_ = rotateWithView;
+    }
+
+    /**
+     * Set whether the text can be rendered upside down.
+     *
+     * @param {boolean} keepUpright Keep text upright.
+     * @api
+     */
+    setKeepUpright(keepUpright) {
+      this.keepUpright_ = keepUpright;
+    }
+
+    /**
+     * Set the fill.
+     *
+     * @param {import("./Fill.js").default|null} fill Fill style.
+     * @api
+     */
+    setFill(fill) {
+      this.fill_ = fill;
+    }
+
+    /**
+     * Set the rotation.
+     *
+     * @param {number|undefined} rotation Rotation.
+     * @api
+     */
+    setRotation(rotation) {
+      this.rotation_ = rotation;
+    }
+
+    /**
+     * Set the scale.
+     *
+     * @param {number|import("../size.js").Size|undefined} scale Scale.
+     * @api
+     */
+    setScale(scale) {
+      this.scale_ = scale;
+      this.scaleArray_ = toSize(scale !== undefined ? scale : 1);
+    }
+
+    /**
+     * Set the stroke.
+     *
+     * @param {import("./Stroke.js").default|null} stroke Stroke style.
+     * @api
+     */
+    setStroke(stroke) {
+      this.stroke_ = stroke;
+    }
+
+    /**
+     * Set the text.
+     *
+     * @param {string|Array<string>|undefined} text Text.
+     * @api
+     */
+    setText(text) {
+      this.text_ = text;
+    }
+
+    /**
+     * Set the text alignment.
+     *
+     * @param {CanvasTextAlign|undefined} textAlign Text align.
+     * @api
+     */
+    setTextAlign(textAlign) {
+      this.textAlign_ = textAlign;
+    }
+
+    /**
+     * Set the justification.
+     *
+     * @param {TextJustify|undefined} justify Justification.
+     * @api
+     */
+    setJustify(justify) {
+      this.justify_ = justify;
+    }
+
+    /**
+     * Set the text baseline.
+     *
+     * @param {CanvasTextBaseline|undefined} textBaseline Text baseline.
+     * @api
+     */
+    setTextBaseline(textBaseline) {
+      this.textBaseline_ = textBaseline;
+    }
+
+    /**
+     * Set the background fill.
+     *
+     * @param {import("./Fill.js").default|null} fill Fill style.
+     * @api
+     */
+    setBackgroundFill(fill) {
+      this.backgroundFill_ = fill;
+    }
+
+    /**
+     * Set the background stroke.
+     *
+     * @param {import("./Stroke.js").default|null} stroke Stroke style.
+     * @api
+     */
+    setBackgroundStroke(stroke) {
+      this.backgroundStroke_ = stroke;
+    }
+
+    /**
+     * Set the padding (`[top, right, bottom, left]`).
+     *
+     * @param {Array<number>|null} padding Padding.
+     * @api
+     */
+    setPadding(padding) {
+      this.padding_ = padding;
+    }
+  }
+
+  /**
+   * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
+   * Allineati alla palette usata sul frontend (src/venomaps.js).
+   */
+  const ROUTE_DEFAULT_COLORS = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
+
+  /**
+   * Restituisce l'istanza corretta di ol/style/Image per un simbolo puntuale.
+   * @param {string} shape   circle | square | triangle | diamond | hexagon | cross
+   * @param {number} size    raggio in pixel
+   * @param {string} color   colore esadecimale
+   * @return {import('ol/style/Image').default}
+   */
+  function getPointSymbol(shape, size, color) {
+      const radius = Math.max(parseInt(size, 10) || 1, 1);
+      const fill   = new Fill({ color: color });
+      const cross_size = radius * 2;
+      const cross_color = asString(fill.getColor());
+      const cross_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${cross_size}" height="${cross_size}" viewBox="0 0 100 100">
+    <path d="M38,0 H62 V38 H100 V62 H62 V100 H38 V62 H0 V38 H38 Z" fill="${cross_color}"/></svg>`;
+
+      switch (shape) {
+          case 'circle':
+              return new CircleStyle({ radius, fill });
+          case 'square':
+              return new RegularShape({
+                  points: 4,
+                  radius: radius * 1.1, // compenso visivo rispetto al cerchio
+                  angle: Math.PI / 4, // 45 gradi
+                  fill,
+              });
+          case 'triangle':
+              return new RegularShape({
+                  points: 3,
+                  radius: radius * 1.2,
+                  angle: Math.PI,
+                  fill,
+              });
+          case 'diamond':
+              return new RegularShape({
+                  points: 4,
+                  radius: radius * 1.1,
+                  angle: 0,
+                  fill,
+              });
+          case 'hexagon':
+              return new RegularShape({
+                  points: 6,
+                  radius,
+                  angle: Math.PI / 6,  // 30 gradi
+                  fill,
+              });
+          case 'cross':
+              return new Icon({
+                  src: `data:image/svg+xml;utf8,${encodeURIComponent(cross_svg)}`,
+              });
+          case 'star':
+              return new RegularShape({
+                  points: 8,
+                  radius: radius * 1.2,
+                  radius2: radius * 0.4,
+                  angle: Math.PI / 4,
+                  fill,
+              });
+          default:
+              return new CircleStyle({ radius, fill });
+      }
+  }
+
+  /**
+   * Restituisce lo stile ol/style/Style per geometrie poligonali (Polygon / MultiPolygon).
+   * @param {object} feature feature OpenLayers
+   * @param {string} fillColor colore esadecimale di riempimento
+   * @param {string} strokeColor colore esadecimale del bordo
+   * @param {boolean} showNames mostra i nomi degli stati/poligoni
+   * @param {boolean} showBoundaries mostra i confini (stroke)
+   * @return {import('ol/style/Style').default}
+   */
+  function getPolygonStyle(feature, fillColor, strokeColor, showNames, showBoundaries) {
+      const styleObj = {
+          fill: new Fill({ color: fillColor }),
+      };
+      if (showBoundaries) {
+          styleObj.stroke = new Stroke({ color: strokeColor, width: 1.5 });
+      }
+      if (showNames) {
+          styleObj.text = new Text({
+              text:    feature.get('name') || '',
+              fill:    new Fill({ color: '#ffffff' }),
+              font:    'bold 12px sans-serif',
+              stroke:  new Stroke({ color: 'rgba(0, 0, 0, 0.7)', width: 3 }),
+              offsetY: -10,
+          });
+      }
+      return new Style(styleObj);
+  }
+
+  /**
+   * @module ol/CollectionEventType
+   */
+
+  /**
+   * @enum {string}
+   */
+  var CollectionEventType = {
+    /**
+     * Triggered when an item is added to the collection.
+     * @event module:ol/Collection.CollectionEvent#add
+     * @api
+     */
+    ADD: 'add',
+    /**
+     * Triggered when an item is removed from the collection.
+     * @event module:ol/Collection.CollectionEvent#remove
+     * @api
+     */
+    REMOVE: 'remove',
+  };
+
+  /**
    * @module ol/Collection
    */
 
@@ -1639,20 +7324,6 @@ var venomaps = (function () {
           throw new Error('Duplicate item added to a unique collection');
         }
       }
-    }
-  }
-
-  /**
-   * @module ol/asserts
-   */
-
-  /**
-   * @param {*} assertion Assertion we expected to be truthy.
-   * @param {string} errorMessage Error message.
-   */
-  function assert(assertion, errorMessage) {
-    if (!assertion) {
-      throw new Error(errorMessage);
     }
   }
 
@@ -2850,210 +8521,6 @@ var venomaps = (function () {
   }
 
   /**
-   * @module ol/math
-   */
-
-  /**
-   * Takes a number and clamps it to within the provided bounds.
-   * @param {number} value The input number.
-   * @param {number} min The minimum value to return.
-   * @param {number} max The maximum value to return.
-   * @return {number} The input number if it is within bounds, or the nearest
-   *     number within the bounds.
-   */
-  function clamp(value, min, max) {
-    return Math.min(Math.max(value, min), max);
-  }
-
-  /**
-   * Returns the square of the closest distance between the point (x, y) and the
-   * line segment (x1, y1) to (x2, y2).
-   * @param {number} x X.
-   * @param {number} y Y.
-   * @param {number} x1 X1.
-   * @param {number} y1 Y1.
-   * @param {number} x2 X2.
-   * @param {number} y2 Y2.
-   * @return {number} Squared distance.
-   */
-  function squaredSegmentDistance(x, y, x1, y1, x2, y2) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    if (dx !== 0 || dy !== 0) {
-      const t = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy);
-      if (t > 1) {
-        x1 = x2;
-        y1 = y2;
-      } else if (t > 0) {
-        x1 += dx * t;
-        y1 += dy * t;
-      }
-    }
-    return squaredDistance(x, y, x1, y1);
-  }
-
-  /**
-   * Returns the square of the distance between the points (x1, y1) and (x2, y2).
-   * @param {number} x1 X1.
-   * @param {number} y1 Y1.
-   * @param {number} x2 X2.
-   * @param {number} y2 Y2.
-   * @return {number} Squared distance.
-   */
-  function squaredDistance(x1, y1, x2, y2) {
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    return dx * dx + dy * dy;
-  }
-
-  /**
-   * Solves system of linear equations using Gaussian elimination method.
-   *
-   * @param {Array<Array<number>>} mat Augmented matrix (n x n + 1 column)
-   *                                     in row-major order.
-   * @return {Array<number>|null} The resulting vector.
-   */
-  function solveLinearSystem(mat) {
-    const n = mat.length;
-
-    for (let i = 0; i < n; i++) {
-      // Find max in the i-th column (ignoring i - 1 first rows)
-      let maxRow = i;
-      let maxEl = Math.abs(mat[i][i]);
-      for (let r = i + 1; r < n; r++) {
-        const absValue = Math.abs(mat[r][i]);
-        if (absValue > maxEl) {
-          maxEl = absValue;
-          maxRow = r;
-        }
-      }
-
-      if (maxEl === 0) {
-        return null; // matrix is singular
-      }
-
-      // Swap max row with i-th (current) row
-      const tmp = mat[maxRow];
-      mat[maxRow] = mat[i];
-      mat[i] = tmp;
-
-      // Subtract the i-th row to make all the remaining rows 0 in the i-th column
-      for (let j = i + 1; j < n; j++) {
-        const coef = -mat[j][i] / mat[i][i];
-        for (let k = i; k < n + 1; k++) {
-          if (i == k) {
-            mat[j][k] = 0;
-          } else {
-            mat[j][k] += coef * mat[i][k];
-          }
-        }
-      }
-    }
-
-    // Solve Ax=b for upper triangular matrix A (mat)
-    const x = new Array(n);
-    for (let l = n - 1; l >= 0; l--) {
-      x[l] = mat[l][n] / mat[l][l];
-      for (let m = l - 1; m >= 0; m--) {
-        mat[m][n] -= mat[m][l] * x[l];
-      }
-    }
-    return x;
-  }
-
-  /**
-   * Converts radians to to degrees.
-   *
-   * @param {number} angleInRadians Angle in radians.
-   * @return {number} Angle in degrees.
-   */
-  function toDegrees(angleInRadians) {
-    return (angleInRadians * 180) / Math.PI;
-  }
-
-  /**
-   * Converts degrees to radians.
-   *
-   * @param {number} angleInDegrees Angle in degrees.
-   * @return {number} Angle in radians.
-   */
-  function toRadians(angleInDegrees) {
-    return (angleInDegrees * Math.PI) / 180;
-  }
-
-  /**
-   * Returns the modulo of a / b, depending on the sign of b.
-   *
-   * @param {number} a Dividend.
-   * @param {number} b Divisor.
-   * @return {number} Modulo.
-   */
-  function modulo(a, b) {
-    const r = a % b;
-    return r * b < 0 ? r + b : r;
-  }
-
-  /**
-   * Calculates the linearly interpolated value of x between a and b.
-   *
-   * @param {number} a Number
-   * @param {number} b Number
-   * @param {number} x Value to be interpolated.
-   * @return {number} Interpolated value.
-   */
-  function lerp(a, b, x) {
-    return a + x * (b - a);
-  }
-
-  /**
-   * Returns a number with a limited number of decimal digits.
-   * @param {number} n The input number.
-   * @param {number} decimals The maximum number of decimal digits.
-   * @return {number} The input number with a limited number of decimal digits.
-   */
-  function toFixed(n, decimals) {
-    const factor = Math.pow(10, decimals);
-    return Math.round(n * factor) / factor;
-  }
-
-  /**
-   * Rounds a number to the next smaller integer considering only the given number
-   * of decimal digits (with rounding on the final digit).
-   * @param {number} n The input number.
-   * @param {number} decimals The maximum number of decimal digits.
-   * @return {number} The next smaller integer.
-   */
-  function floor(n, decimals) {
-    return Math.floor(toFixed(n, decimals));
-  }
-
-  /**
-   * Rounds a number to the next bigger integer considering only the given number
-   * of decimal digits (with rounding on the final digit).
-   * @param {number} n The input number.
-   * @param {number} decimals The maximum number of decimal digits.
-   * @return {number} The next bigger integer.
-   */
-  function ceil(n, decimals) {
-    return Math.ceil(toFixed(n, decimals));
-  }
-
-  /**
-   * Wraps a number between some minimum and maximum values.
-   * @param {number} n The number to wrap.
-   * @param {number} min The minimum of the range (inclusive).
-   * @param {number} max The maximum of the range (exclusive).
-   * @return {number} The wrapped number.
-   */
-  function wrap(n, min, max) {
-    if (n >= min && n < max) {
-      return n;
-    }
-    const range = max - min;
-    return ((((n - min) % range) + range) % range) + min;
-  }
-
-  /**
    * @module ol/sphere
    */
 
@@ -3216,7 +8683,7 @@ var venomaps = (function () {
    * @param {number} scale Scale factor.
    * @return {Coordinate} Coordinate.
    */
-  function scale$2(coordinate, scale) {
+  function scale$1(coordinate, scale) {
     coordinate[0] *= scale;
     coordinate[1] *= scale;
     return coordinate;
@@ -3833,17 +9300,17 @@ var venomaps = (function () {
   /**
    * @type {Object<string, import("./Projection.js").default>}
    */
-  let cache$1 = {};
+  let cache = {};
 
   /**
    * Get a cached projection by code.
    * @param {string} code The code for the projection.
    * @return {import("./Projection.js").default|null} The projection (if cached).
    */
-  function get$3(code) {
+  function get$2(code) {
     return (
-      cache$1[code] ||
-      cache$1[code.replace(/urn:(x-)?ogc:def:crs:EPSG:(.*:)?(\w+)$/, 'EPSG:$3')] ||
+      cache[code] ||
+      cache[code.replace(/urn:(x-)?ogc:def:crs:EPSG:(.*:)?(\w+)$/, 'EPSG:$3')] ||
       null
     );
   }
@@ -3854,7 +9321,7 @@ var venomaps = (function () {
    * @param {import("./Projection.js").default} projection The projection to cache.
    */
   function add$1(code, projection) {
-    cache$1[code] = projection;
+    cache[code] = projection;
   }
 
   /**
@@ -3890,7 +9357,7 @@ var venomaps = (function () {
    * @param {string} destinationCode The code for the destination projection.
    * @return {import("../proj.js").TransformFunction|null} The transform function (if found).
    */
-  function get$2(sourceCode, destinationCode) {
+  function get$1(sourceCode, destinationCode) {
     if (sourceCode in transforms && destinationCode in transforms[sourceCode]) {
       return transforms[sourceCode][destinationCode];
     }
@@ -4261,11 +9728,11 @@ var venomaps = (function () {
    * @return {Projection|null} Projection object, or null if not in list.
    * @api
    */
-  function get$1(projectionLike) {
+  function get(projectionLike) {
     if (!(typeof projectionLike === 'string')) {
       return projectionLike !== undefined ? projectionLike : null;
     }
-    const projection = get$3(projectionLike);
+    const projection = get$2(projectionLike);
     if (projection) {
       return projection;
     }
@@ -4299,7 +9766,7 @@ var venomaps = (function () {
    * @api
    */
   function getPointResolution(projection, resolution, point, units) {
-    const projectionObj = get$1(projection);
+    const projectionObj = get(projection);
     if (!projectionObj) {
       return resolution;
     }
@@ -4317,7 +9784,7 @@ var venomaps = (function () {
         // average of the width and height.
         const toEPSG4326 = getTransformFromProjections(
           projectionObj,
-          get$1('EPSG:4326'),
+          get('EPSG:4326'),
         );
         if (!toEPSG4326 && projUnits !== 'degrees') {
           // no transform is available
@@ -4401,10 +9868,10 @@ var venomaps = (function () {
    */
   function createProjection(projection, defaultCode) {
     if (!projection) {
-      return get$1(defaultCode);
+      return get(defaultCode);
     }
     if (typeof projection === 'string') {
-      return get$1(projection);
+      return get(projection);
     }
     return /** @type {Projection} */ (projection);
   }
@@ -4497,7 +9964,7 @@ var venomaps = (function () {
     }
     const sourceCode = source.getCode();
     const destinationCode = destination.getCode();
-    let transformFunc = get$2(sourceCode, destinationCode);
+    let transformFunc = get$1(sourceCode, destinationCode);
     if (transformFunc) {
       return transformFunc;
     }
@@ -4528,7 +9995,7 @@ var venomaps = (function () {
 
     const intermediateCode = 'EPSG:4326';
     if (!destinationTransforms && sourceTransforms) {
-      const toDestination = get$2(intermediateCode, destinationCode);
+      const toDestination = get$1(intermediateCode, destinationCode);
       if (toDestination) {
         transformFunc = composeTransformFuncs(
           sourceTransforms.inverse,
@@ -4536,7 +10003,7 @@ var venomaps = (function () {
         );
       }
     } else if (!sourceTransforms && destinationTransforms) {
-      const fromSource = get$2(sourceCode, intermediateCode);
+      const fromSource = get$1(sourceCode, intermediateCode);
       if (fromSource) {
         transformFunc = composeTransformFuncs(
           fromSource,
@@ -4582,8 +10049,8 @@ var venomaps = (function () {
    * @api
    */
   function getTransform(source, destination) {
-    const sourceProjection = get$1(source);
-    const destinationProjection = get$1(destination);
+    const sourceProjection = get(source);
+    const destinationProjection = get(destination);
     return getTransformFromProjections(sourceProjection, destinationProjection);
   }
 
@@ -4606,8 +10073,8 @@ var venomaps = (function () {
   function transform(coordinate, source, destination) {
     const transformFunc = getTransform(source, destination);
     if (!transformFunc) {
-      const sourceCode = get$1(source)?.getCode() ?? String(source);
-      const destinationCode = get$1(destination)?.getCode() ?? String(destination);
+      const sourceCode = get(source)?.getCode() ?? String(source);
+      const destinationCode = get(destination)?.getCode() ?? String(destination);
       throw new Error(
         `No transform available between ${sourceCode} and ${destinationCode}`,
       );
@@ -4876,7 +10343,7 @@ var venomaps = (function () {
    * @param {!Transform} mat Matrix.
    * @return {string} The transform as a string.
    */
-  function toString$1(mat) {
+  function toString(mat) {
     const transformString = 'matrix(' + mat.join(', ') + ')';
     return transformString;
   }
@@ -4886,7 +10353,7 @@ var venomaps = (function () {
    * @param {string} cssTransform The CSS string to parse.
    * @return {!Transform} The transform.
    */
-  function fromString$1(cssTransform) {
+  function fromString(cssTransform) {
     const values = cssTransform.substring(7, cssTransform.length - 1).split(',');
     return values.map(parseFloat);
   }
@@ -4898,8 +10365,8 @@ var venomaps = (function () {
    * @return {boolean} The two matrices are equal.
    */
   function equivalent(cssTransform1, cssTransform2) {
-    const mat1 = fromString$1(cssTransform1);
-    const mat2 = fromString$1(cssTransform2);
+    const mat1 = fromString(cssTransform1);
+    const mat2 = fromString(cssTransform2);
     for (let i = 0; i < 6; ++i) {
       if (Math.round((mat1[i] - mat2[i]) * matrixPrecision[i]) !== 0) {
         return false;
@@ -5003,7 +10470,7 @@ var venomaps = (function () {
    * @param {Array<number>} [dest] Destination.
    * @return {Array<number>} Transformed coordinates.
    */
-  function scale$1(
+  function scale(
     flatCoordinates,
     offset,
     end,
@@ -5359,7 +10826,7 @@ var venomaps = (function () {
      * @api
      */
     transform(source, destination) {
-      const sourceProj = get$1(source);
+      const sourceProj = get(source);
       if (!sourceProj) {
         return this;
       }
@@ -5669,7 +11136,7 @@ var venomaps = (function () {
       const flatCoordinates = this.getFlatCoordinates();
       if (flatCoordinates) {
         const stride = this.getStride();
-        scale$1(
+        scale(
           flatCoordinates,
           0,
           flatCoordinates.length,
@@ -8181,203 +13648,6 @@ var venomaps = (function () {
   }
 
   /**
-   * @module ol/ImageState
-   */
-
-  /**
-   * @enum {number}
-   */
-  var ImageState = {
-    IDLE: 0,
-    LOADING: 1,
-    LOADED: 2,
-    ERROR: 3};
-
-  /**
-   * @module ol/has
-   */
-
-  const ua =
-    typeof navigator !== 'undefined' && typeof navigator.userAgent !== 'undefined'
-      ? navigator.userAgent.toLowerCase()
-      : '';
-
-  /**
-   * User agent string says we are dealing with Safari as browser.
-   * @type {boolean}
-   */
-  const SAFARI = ua.includes('safari') && !ua.includes('chrom');
-
-  /**
-   * https://bugs.webkit.org/show_bug.cgi?id=237906
-   * @type {boolean}
-   */
-  SAFARI &&
-    (ua.includes('version/15.4') ||
-      /cpu (os|iphone os) 15_4 like mac os x/.test(ua));
-
-  /**
-   * User agent string says we are dealing with a WebKit engine.
-   * @type {boolean}
-   */
-  const WEBKIT = ua.includes('webkit') && !ua.includes('edge');
-
-  /**
-   * User agent string says we are dealing with a Mac as platform.
-   * @type {boolean}
-   */
-  const MAC = ua.includes('macintosh');
-
-  /**
-   * The ratio between physical pixels and device-independent pixels
-   * (dips) on the device (`window.devicePixelRatio`).
-   * @const
-   * @type {number}
-   * @api
-   */
-  const DEVICE_PIXEL_RATIO =
-    typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
-
-  /**
-   * The execution context is a worker with OffscreenCanvas available.
-   * @const
-   * @type {boolean}
-   */
-  const WORKER_OFFSCREEN_CANVAS =
-    typeof WorkerGlobalScope !== 'undefined' &&
-    typeof OffscreenCanvas !== 'undefined' &&
-    self instanceof WorkerGlobalScope; //eslint-disable-line
-
-  /**
-   * Image.prototype.decode() is supported.
-   * @type {boolean}
-   */
-  const IMAGE_DECODE =
-    typeof Image !== 'undefined' && Image.prototype.decode;
-
-  /**
-   * @type {boolean}
-   */
-  const PASSIVE_EVENT_LISTENERS = (function () {
-    let passive = false;
-    try {
-      const options = Object.defineProperty({}, 'passive', {
-        get: function () {
-          passive = true;
-        },
-      });
-
-      // @ts-ignore Ignore invalid event type '_'
-      window.addEventListener('_', null, options);
-      // @ts-ignore Ignore invalid event type '_'
-      window.removeEventListener('_', null, options);
-    } catch {
-      // passive not supported
-    }
-    return passive;
-  })();
-
-  /**
-   * @module ol/Image
-   */
-
-  /**
-   * @param {import('./DataTile.js').ImageLike} image Image element.
-   * @param {function():any} loadHandler Load callback function.
-   * @param {function():any} errorHandler Error callback function.
-   * @return {function():void} Callback to stop listening.
-   */
-  function listenImage(image, loadHandler, errorHandler) {
-    const img = /** @type {HTMLImageElement} */ (image);
-    let listening = true;
-    let decoding = false;
-    let loaded = false;
-
-    const listenerKeys = [
-      listenOnce(img, EventType.LOAD, function () {
-        loaded = true;
-        if (!decoding) {
-          loadHandler();
-        }
-      }),
-    ];
-
-    if (img.src && IMAGE_DECODE) {
-      decoding = true;
-      img
-        .decode()
-        .then(function () {
-          if (listening) {
-            loadHandler();
-          }
-        })
-        .catch(function (error) {
-          if (listening) {
-            if (loaded) {
-              loadHandler();
-            } else {
-              errorHandler();
-            }
-          }
-        });
-    } else {
-      listenerKeys.push(listenOnce(img, EventType.ERROR, errorHandler));
-    }
-
-    return function unlisten() {
-      listening = false;
-      listenerKeys.forEach(unlistenByKey);
-    };
-  }
-
-  /**
-   * Loads an image.
-   * @param {HTMLImageElement} image Image, not yet loaded.
-   * @param {string} [src] `src` attribute of the image. Optional, not required if already present.
-   * @return {Promise<HTMLImageElement>} Promise resolving to an `HTMLImageElement`.
-   * @api
-   */
-  function load(image, src) {
-    return new Promise((resolve, reject) => {
-      function handleLoad() {
-        unlisten();
-        resolve(image);
-      }
-      function handleError() {
-        unlisten();
-        reject(new Error('Image load error'));
-      }
-      function unlisten() {
-        image.removeEventListener('load', handleLoad);
-        image.removeEventListener('error', handleError);
-      }
-      image.addEventListener('load', handleLoad);
-      image.addEventListener('error', handleError);
-    });
-  }
-
-  /**
-   * @param {HTMLImageElement} image Image, not yet loaded.
-   * @param {string} [src] `src` attribute of the image. Optional, not required if already present.
-   * @return {Promise<HTMLImageElement>} Promise resolving to an `HTMLImageElement`.
-   */
-  function decodeFallback(image, src) {
-    if (src) {
-      image.src = src;
-    }
-    return image.src && IMAGE_DECODE
-      ? new Promise((resolve, reject) =>
-          image
-            .decode()
-            .then(() => resolve(image))
-            .catch((e) =>
-              image.complete && image.width ? resolve(image) : reject(e),
-            ),
-        )
-      : load(image);
-  }
-
-  /**
    * @module ol/TileState
    */
 
@@ -8688,243 +13958,6 @@ var venomaps = (function () {
       this.release();
       super.disposeInternal();
     }
-  }
-
-  /**
-   * @module ol/dom
-   */
-
-  /**
-   * @typedef {Object} ImageAttributes
-   * @property {string|null} [crossOrigin] Cross origin.
-   * @property {ReferrerPolicy} [referrerPolicy]  Referrer policy.
-   */
-
-  //FIXME Move this function to the canvas module
-  /**
-   * Create an html canvas element and returns its 2d context.
-   * @param {number} [width] Canvas width.
-   * @param {number} [height] Canvas height.
-   * @param {Array<HTMLCanvasElement|OffscreenCanvas>} [canvasPool] Canvas pool to take existing canvas from.
-   * @param {CanvasRenderingContext2DSettings} [settings] CanvasRenderingContext2DSettings
-   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} The context.
-   */
-  function createCanvasContext2D(width, height, canvasPool, settings) {
-    /** @type {HTMLCanvasElement|OffscreenCanvas} */
-    let canvas;
-    if (canvasPool && canvasPool.length) {
-      canvas = /** @type {HTMLCanvasElement} */ (canvasPool.shift());
-    } else if (WORKER_OFFSCREEN_CANVAS) {
-      canvas = new (class extends OffscreenCanvas {
-        style = {};
-      })(width ?? 300, height ?? 150);
-    } else {
-      canvas = document.createElement('canvas');
-    }
-    if (width) {
-      canvas.width = width;
-    }
-    if (height) {
-      canvas.height = height;
-    }
-    return /** @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} */ (
-      canvas.getContext('2d', settings)
-    );
-  }
-
-  /**
-   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D}
-   */
-  let sharedCanvasContext;
-
-  /**
-   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} Shared canvas context.
-   */
-  function getSharedCanvasContext2D() {
-    if (!sharedCanvasContext) {
-      sharedCanvasContext = createCanvasContext2D(1, 1);
-    }
-    return sharedCanvasContext;
-  }
-
-  /**
-   * Releases canvas memory to avoid exceeding memory limits in Safari.
-   * See https://pqina.nl/blog/total-canvas-memory-use-exceeds-the-maximum-limit/
-   * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context Context.
-   */
-  function releaseCanvas(context) {
-    const canvas = context.canvas;
-    canvas.width = 1;
-    canvas.height = 1;
-    context.clearRect(0, 0, 1, 1);
-  }
-
-  /**
-   * Get the current computed width for the given element including margin,
-   * padding and border.
-   * Equivalent to jQuery's `$(el).outerWidth(true)`.
-   * @param {!HTMLElement} element Element.
-   * @return {number} The width.
-   */
-  function outerWidth(element) {
-    let width = element.offsetWidth;
-    const style = getComputedStyle(element);
-    width += parseInt(style.marginLeft, 10) + parseInt(style.marginRight, 10);
-
-    return width;
-  }
-
-  /**
-   * Get the current computed height for the given element including margin,
-   * padding and border.
-   * Equivalent to jQuery's `$(el).outerHeight(true)`.
-   * @param {!HTMLElement} element Element.
-   * @return {number} The height.
-   */
-  function outerHeight(element) {
-    let height = element.offsetHeight;
-    const style = getComputedStyle(element);
-    height += parseInt(style.marginTop, 10) + parseInt(style.marginBottom, 10);
-
-    return height;
-  }
-
-  /**
-   * @param {Node} newNode Node to replace old node
-   * @param {Node} oldNode The node to be replaced
-   */
-  function replaceNode(newNode, oldNode) {
-    const parent = oldNode.parentNode;
-    if (parent) {
-      parent.replaceChild(newNode, oldNode);
-    }
-  }
-
-  /**
-   * @param {Node} node The node to remove the children from.
-   */
-  function removeChildren(node) {
-    while (node.lastChild) {
-      node.lastChild.remove();
-    }
-  }
-
-  /**
-   * Transform the children of a parent node so they match the
-   * provided list of children.  This function aims to efficiently
-   * remove, add, and reorder child nodes while maintaining a simple
-   * implementation (it is not guaranteed to minimize DOM operations).
-   * @param {Node} node The parent node whose children need reworking.
-   * @param {Array<Node>} children The desired children.
-   */
-  function replaceChildren(node, children) {
-    const oldChildren = node.childNodes;
-
-    for (let i = 0; true; ++i) {
-      const oldChild = oldChildren[i];
-      const newChild = children[i];
-
-      // check if our work is done
-      if (!oldChild && !newChild) {
-        break;
-      }
-
-      // check if children match
-      if (oldChild === newChild) {
-        continue;
-      }
-
-      // check if a new child needs to be added
-      if (!oldChild) {
-        node.appendChild(newChild);
-        continue;
-      }
-
-      // check if an old child needs to be removed
-      if (!newChild) {
-        node.removeChild(oldChild);
-        --i;
-        continue;
-      }
-
-      // reorder
-      node.insertBefore(newChild, oldChild);
-    }
-  }
-
-  /**
-   * Creates a minimal structure that mocks a DIV to be used by the composite and
-   * layer renderer in a worker environment
-   * @return {HTMLDivElement} mocked DIV
-   */
-  function createMockDiv() {
-    const mockedDiv = new Proxy(
-      {
-        /**
-         * @type {Array<HTMLElement>}
-         */
-        childNodes: [],
-        /**
-         * @param {HTMLElement} node html node.
-         * @return {HTMLElement} html node.
-         */
-        appendChild: function (node) {
-          this.childNodes.push(node);
-          return node;
-        },
-        /**
-         * dummy function, as this structure is not supposed to have a parent.
-         */
-        remove: function () {},
-        /**
-         * @param {HTMLElement} node html node.
-         * @return {HTMLElement} html node.
-         */
-        removeChild: function (node) {
-          const index = this.childNodes.indexOf(node);
-          if (index === -1) {
-            throw new Error('Node to remove was not found');
-          }
-          this.childNodes.splice(index, 1);
-          return node;
-        },
-        /**
-         * @param {HTMLElement} newNode new html node.
-         * @param {HTMLElement} referenceNode reference html node.
-         * @return {HTMLElement} new html node.
-         */
-        insertBefore: function (newNode, referenceNode) {
-          const index = this.childNodes.indexOf(referenceNode);
-          if (index === -1) {
-            throw new Error('Reference node not found');
-          }
-          this.childNodes.splice(index, 0, newNode);
-          return newNode;
-        },
-        style: {},
-      },
-      {
-        get(target, prop, receiver) {
-          if (prop === 'firstElementChild') {
-            return target.childNodes.length > 0 ? target.childNodes[0] : null;
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      },
-    );
-    return /** @type {HTMLDivElement} */ (/** @type {*} */ (mockedDiv));
-  }
-
-  /***
-   * @param {*} obj The object to check.
-   * @return {obj is (HTMLCanvasElement | OffscreenCanvas)} The object is a canvas.
-   */
-  function isCanvas(obj) {
-    return (
-      (typeof HTMLCanvasElement !== 'undefined' &&
-        obj instanceof HTMLCanvasElement) ||
-      (typeof OffscreenCanvas !== 'undefined' && obj instanceof OffscreenCanvas)
-    );
   }
 
   /**
@@ -9833,953 +14866,6 @@ var venomaps = (function () {
   }
 
   /**
-   * @module ol/color
-   */
-
-  /**
-   * A color represented as a short array [red, green, blue, alpha].
-   * red, green, and blue should be integers in the range 0..255 inclusive.
-   * alpha should be a float in the range 0..1 inclusive. If no alpha value is
-   * given then `1` will be used.
-   * @typedef {Array<number>} Color
-   * @api
-   */
-
-  /**
-   * Color to indicate that no color should be rendered. This is meant to be used for per-reference
-   * comparisons only.
-   * @type {Color}
-   */
-  const NO_COLOR = [NaN, NaN, NaN, 0];
-
-  /**
-   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|undefined}
-   */
-  let colorParseContext;
-  /**
-   * @return {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} The color parse context
-   */
-  function getColorParseContext() {
-    if (!colorParseContext) {
-      colorParseContext = createCanvasContext2D(1, 1, undefined, {
-        willReadFrequently: true,
-        desynchronized: true,
-      });
-    }
-    return colorParseContext;
-  }
-
-  const rgbModernRegEx =
-    /^rgba?\(\s*(\d+%?)\s+(\d+%?)\s+(\d+%?)(?:\s*\/\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
-  const rgbLegacyAbsoluteRegEx =
-    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
-  const rgbLegacyPercentageRegEx =
-    /^rgba?\(\s*(\d+%)\s*,\s*(\d+%)\s*,\s*(\d+%)(?:\s*,\s*(\d+%|\d*\.\d+|[01]))?\s*\)$/i;
-  const hexRegEx = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
-
-  /**
-   * @param {string} s Color component as number or percentage.
-   * @param {number} divider Divider for percentage.
-   * @return {number} Color component.
-   */
-  function toColorComponent(s, divider) {
-    return s.endsWith('%')
-      ? Number(s.substring(0, s.length - 1)) / divider
-      : Number(s);
-  }
-
-  /**
-   * @param {string} color Color string.
-   */
-  function throwInvalidColor(color) {
-    throw new Error('failed to parse "' + color + '" as color');
-  }
-
-  /**
-   * @param {string} color Color string.
-   * @return {Color} RGBa color array.
-   */
-  function parseRgba(color) {
-    // Fast lane for rgb(a) colors
-    if (color.toLowerCase().startsWith('rgb')) {
-      const rgb =
-        color.match(rgbLegacyAbsoluteRegEx) ||
-        color.match(rgbModernRegEx) ||
-        color.match(rgbLegacyPercentageRegEx);
-      if (rgb) {
-        const alpha = rgb[4];
-        const rgbDivider = 100 / 255;
-        return [
-          clamp((toColorComponent(rgb[1], rgbDivider) + 0.5) | 0, 0, 255),
-          clamp((toColorComponent(rgb[2], rgbDivider) + 0.5) | 0, 0, 255),
-          clamp((toColorComponent(rgb[3], rgbDivider) + 0.5) | 0, 0, 255),
-          alpha !== undefined ? clamp(toColorComponent(alpha, 100), 0, 1) : 1,
-        ];
-      }
-      throwInvalidColor(color);
-    }
-    // Fast lane for hex colors (also with alpha)
-    if (color.startsWith('#')) {
-      if (hexRegEx.test(color)) {
-        const hex = color.substring(1);
-        const step = hex.length <= 4 ? 1 : 2;
-        const colorFromHex = [0, 0, 0, 255];
-        for (let i = 0, ii = hex.length; i < ii; i += step) {
-          let colorComponent = parseInt(hex.substring(i, i + step), 16);
-          if (step === 1) {
-            colorComponent += colorComponent << 4;
-          }
-          colorFromHex[i / step] = colorComponent;
-        }
-        colorFromHex[3] = colorFromHex[3] / 255;
-        return colorFromHex;
-      }
-      throwInvalidColor(color);
-    }
-    // Use canvas color serialization to parse the color into hex or rgba
-    // See https://www.w3.org/TR/2021/SPSD-2dcontext-20210128/#serialization-of-a-color
-    const context = getColorParseContext();
-    context.fillStyle = '#abcdef';
-    let invalidCheckFillStyle = context.fillStyle;
-    context.fillStyle = color;
-    if (context.fillStyle === invalidCheckFillStyle) {
-      context.fillStyle = '#fedcba';
-      invalidCheckFillStyle = context.fillStyle;
-      context.fillStyle = color;
-      if (context.fillStyle === invalidCheckFillStyle) {
-        throwInvalidColor(color);
-      }
-    }
-    const colorString = context.fillStyle;
-    if (colorString.startsWith('#') || colorString.startsWith('rgba')) {
-      return parseRgba(colorString);
-    }
-    context.clearRect(0, 0, 1, 1);
-    context.fillRect(0, 0, 1, 1);
-    const colorFromImage = Array.from(context.getImageData(0, 0, 1, 1).data);
-    colorFromImage[3] = toFixed(colorFromImage[3] / 255, 3);
-    return colorFromImage;
-  }
-
-  /**
-   * Return the color as an rgba string.
-   * @param {Color|string} color Color.
-   * @return {string} Rgba string.
-   * @api
-   */
-  function asString(color) {
-    if (typeof color === 'string') {
-      return color;
-    }
-    return toString(color);
-  }
-
-  /**
-   * @type {number}
-   */
-  const MAX_CACHE_SIZE = 1024;
-
-  /**
-   * We maintain a small cache of parsed strings.  Whenever the cache grows too large,
-   * we delete an arbitrary set of the entries.
-   *
-   * @type {Object<string, Color>}
-   */
-  const cache = {};
-
-  /**
-   * @type {number}
-   */
-  let cacheSize = 0;
-
-  /**
-   * @param {Color} color A color that may or may not have an alpha channel.
-   * @return {Color} The input color with an alpha channel.  If the input color has
-   * an alpha channel, the input color will be returned unchanged.  Otherwise, a new
-   * array will be returned with the input color and an alpha channel of 1.
-   */
-  function withAlpha(color) {
-    if (color.length === 4) {
-      return color;
-    }
-    const output = color.slice();
-    output[3] = 1;
-    return output;
-  }
-
-  // The functions b1, b2, a1, a2, rgbaToLcha and lchaToRgba below are adapted from
-  // https://stackoverflow.com/a/67219995/2389327
-
-  /**
-   * @param {number} v Input value.
-   * @return {number} Output value.
-   */
-  function b1(v) {
-    return v > 0.0031308 ? Math.pow(v, 1 / 2.4) * 269.025 - 14.025 : v * 3294.6;
-  }
-
-  /**
-   * @param {number} v Input value.
-   * @return {number} Output value.
-   */
-  function b2(v) {
-    return v > 0.2068965 ? Math.pow(v, 3) : (v - 4 / 29) * (108 / 841);
-  }
-
-  /**
-   * @param {number} v Input value.
-   * @return {number} Output value.
-   */
-  function a1(v) {
-    return v > 10.314724 ? Math.pow((v + 14.025) / 269.025, 2.4) : v / 3294.6;
-  }
-
-  /**
-   * @param {number} v Input value.
-   * @return {number} Output value.
-   */
-  function a2(v) {
-    return v > 0.0088564 ? Math.pow(v, 1 / 3) : v / (108 / 841) + 4 / 29;
-  }
-
-  /**
-   * @param {Color} color RGBA color.
-   * @return {Color} LCHuv color with alpha.
-   */
-  function rgbaToLcha(color) {
-    const r = a1(color[0]);
-    const g = a1(color[1]);
-    const b = a1(color[2]);
-    const y = a2(r * 0.222488403 + g * 0.716873169 + b * 0.06060791);
-    const l = 500 * (a2(r * 0.452247074 + g * 0.399439023 + b * 0.148375274) - y);
-    const q = 200 * (y - a2(r * 0.016863605 + g * 0.117638439 + b * 0.865350722));
-    const h = Math.atan2(q, l) * (180 / Math.PI);
-    return [
-      116 * y - 16,
-      Math.sqrt(l * l + q * q),
-      h < 0 ? h + 360 : h,
-      color[3],
-    ];
-  }
-
-  /**
-   * @param {Color} color LCHuv color with alpha.
-   * @return {Color} RGBA color.
-   */
-  function lchaToRgba(color) {
-    const l = (color[0] + 16) / 116;
-    const c = color[1];
-    const h = (color[2] * Math.PI) / 180;
-    const y = b2(l);
-    const x = b2(l + (c / 500) * Math.cos(h));
-    const z = b2(l - (c / 200) * Math.sin(h));
-    const r = b1(x * 3.021973625 - y * 1.617392459 - z * 0.404875592);
-    const g = b1(x * -0.943766287 + y * 1.916279586 + z * 0.027607165);
-    const b = b1(x * 0.069407491 - y * 0.22898585 + z * 1.159737864);
-    return [
-      clamp((r + 0.5) | 0, 0, 255),
-      clamp((g + 0.5) | 0, 0, 255),
-      clamp((b + 0.5) | 0, 0, 255),
-      color[3],
-    ];
-  }
-
-  /**
-   * @param {string} s String.
-   * @return {Color} Color.
-   */
-  function fromString(s) {
-    if (s === 'none') {
-      return NO_COLOR;
-    }
-    if (cache.hasOwnProperty(s)) {
-      return cache[s];
-    }
-    if (cacheSize >= MAX_CACHE_SIZE) {
-      let i = 0;
-      for (const key in cache) {
-        if ((i++ & 3) === 0) {
-          delete cache[key];
-          --cacheSize;
-        }
-      }
-    }
-
-    const color = parseRgba(s);
-    if (color.length !== 4) {
-      throwInvalidColor(s);
-    }
-    for (const c of color) {
-      if (isNaN(c)) {
-        throwInvalidColor(s);
-      }
-    }
-    cache[s] = color;
-    ++cacheSize;
-    return color;
-  }
-
-  /**
-   * Return the color as an array. This function maintains a cache of calculated
-   * arrays which means the result should not be modified.
-   * @param {Color|string} color Color.
-   * @return {Color} Color.
-   * @api
-   */
-  function asArray(color) {
-    if (Array.isArray(color)) {
-      return color;
-    }
-    return fromString(color);
-  }
-
-  /**
-   * @param {Color} color Color.
-   * @return {string} String.
-   */
-  function toString(color) {
-    let r = color[0];
-    if (r != (r | 0)) {
-      r = (r + 0.5) | 0;
-    }
-    let g = color[1];
-    if (g != (g | 0)) {
-      g = (g + 0.5) | 0;
-    }
-    let b = color[2];
-    if (b != (b | 0)) {
-      b = (b + 0.5) | 0;
-    }
-    const a = color[3] === undefined ? 1 : Math.round(color[3] * 1000) / 1000;
-    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
-  }
-
-  /**
-   * @module ol/style/IconImageCache
-   */
-
-  /**
-   * @classdesc
-   * Singleton class. Available through {@link module:ol/style/IconImageCache.shared}.
-   */
-  class IconImageCache {
-    constructor() {
-      /**
-       * @type {!Object<string, import("./IconImage.js").default>}
-       * @private
-       */
-      this.cache_ = {};
-
-      /**
-       * @type {!Object<string, CanvasPattern|null>}
-       * @private
-       */
-      this.patternCache_ = {};
-
-      /**
-       * @type {number}
-       * @private
-       */
-      this.cacheSize_ = 0;
-
-      /**
-       * @type {number}
-       * @private
-       */
-      this.maxCacheSize_ = 1024;
-    }
-
-    /**
-     * FIXME empty description for jsdoc
-     */
-    clear() {
-      this.cache_ = {};
-      this.patternCache_ = {};
-      this.cacheSize_ = 0;
-    }
-
-    /**
-     * @return {boolean} Can expire cache.
-     */
-    canExpireCache() {
-      return this.cacheSize_ > this.maxCacheSize_;
-    }
-
-    /**
-     * FIXME empty description for jsdoc
-     */
-    expire() {
-      if (this.canExpireCache()) {
-        let i = 0;
-        for (const key in this.cache_) {
-          const iconImage = this.cache_[key];
-          if ((i++ & 3) === 0 && !iconImage.hasListener()) {
-            delete this.cache_[key];
-            delete this.patternCache_[key];
-            --this.cacheSize_;
-          }
-        }
-      }
-    }
-
-    /**
-     * @param {string} src Src.
-     * @param {import("../color.js").Color|string|null} color Color.
-     * @return {import("./IconImage.js").default|null} Icon image.
-     */
-    get(src, color) {
-      const key = getCacheKey$1(src, color);
-
-      const icon = key in this.cache_ ? this.cache_[key] : null;
-      return icon;
-    }
-
-    /**
-     * @param {string} src Src.
-     * @param {import("../color.js").Color|string|null} color Color.
-     * @return {CanvasPattern|null} Icon image.
-     */
-    getPattern(src, color) {
-      const key = getCacheKey$1(src, color);
-      return key in this.patternCache_ ? this.patternCache_[key] : null;
-    }
-
-    /**
-     * @param {string} src Src.
-     * @param {import("../color.js").Color|string|null} color Color.
-     * @param {import("./IconImage.js").default|null} iconImage Icon image.
-     * @param {boolean} [pattern] Also cache a `'repeat'` pattern with this `iconImage`.
-     */
-    set(src, color, iconImage, pattern) {
-      const key = getCacheKey$1(src, color);
-      const update = key in this.cache_;
-      if (iconImage) {
-        this.cache_[key] = iconImage;
-      }
-      if (pattern && iconImage) {
-        if (iconImage.getImageState() === ImageState.IDLE) {
-          iconImage.load();
-        }
-        if (iconImage.getImageState() === ImageState.LOADING) {
-          iconImage.ready().then(() => {
-            const patternFill = getSharedCanvasContext2D().createPattern(
-              iconImage.getImage(1),
-              'repeat',
-            );
-            if (patternFill) {
-              this.patternCache_[key] = patternFill;
-            }
-          });
-        } else {
-          const patternFill = getSharedCanvasContext2D().createPattern(
-            iconImage.getImage(1),
-            'repeat',
-          );
-          if (patternFill) {
-            this.patternCache_[key] = patternFill;
-          }
-        }
-      }
-      if (!update) {
-        ++this.cacheSize_;
-      }
-    }
-
-    /**
-     * Set the cache size of the icon cache. Default is `1024`. Change this value when
-     * your map uses more than 1024 different icon images and you are not caching icon
-     * styles on the application level.
-     * @param {number} maxCacheSize Cache max size.
-     * @api
-     */
-    setSize(maxCacheSize) {
-      this.maxCacheSize_ = maxCacheSize;
-      this.expire();
-    }
-  }
-
-  /**
-   * @param {string} src Src.
-   * @param {import("../color.js").Color|string|null} color Color.
-   * @return {string} Cache key.
-   */
-  function getCacheKey$1(src, color) {
-    const colorString = color ? asArray(color) : 'null';
-    return src + ':' + colorString;
-  }
-
-  /**
-   * The {@link module:ol/style/IconImageCache~IconImageCache} for
-   * {@link module:ol/style/Icon~Icon} images.
-   * @api
-   */
-  const shared = new IconImageCache();
-
-  /**
-   * @module ol/style/IconImage
-   */
-
-
-  /**
-   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|null}
-   */
-  let taintedTestContext = null;
-
-  class IconImage extends Target {
-    /**
-     * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null} image Image.
-     * @param {string|undefined} src Src.
-     * @param {import('../dom.js').ImageAttributes} imageAttributes Image attributes options.
-     * @param {import("../ImageState.js").default|undefined} imageState Image state.
-     * @param {import("../color.js").Color|string|null} color Color.
-     */
-    constructor(image, src, imageAttributes, imageState, color) {
-      super();
-
-      /**
-       * @private
-       * @type {HTMLImageElement|OffscreenCanvas|HTMLCanvasElement|ImageBitmap|null}
-       */
-      this.hitDetectionImage_ = null;
-
-      /**
-       * @private
-       * @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null}
-       */
-      this.image_ = image;
-
-      /**
-       * @private
-       * @type {string|null}
-       */
-      this.crossOrigin_ = imageAttributes?.crossOrigin ?? null;
-
-      /**
-       * @private
-       * @type {ReferrerPolicy|undefined}
-       */
-      this.referrerPolicy_ = imageAttributes?.referrerPolicy;
-
-      /**
-       * @private
-       * @type {Object<number, HTMLCanvasElement|OffscreenCanvas>}
-       */
-      this.canvas_ = {};
-
-      /**
-       * @private
-       * @type {import("../color.js").Color|string|null}
-       */
-      this.color_ = color;
-
-      /**
-       * @private
-       * @type {import("../ImageState.js").default}
-       */
-      this.imageState_ = imageState === undefined ? ImageState.IDLE : imageState;
-
-      /**
-       * @private
-       * @type {import("../size.js").Size|null}
-       */
-      this.size_ =
-        image && image.width && image.height ? [image.width, image.height] : null;
-
-      /**
-       * @private
-       * @type {string|undefined}
-       */
-      this.src_ = src;
-
-      /**
-       * @private
-       */
-      this.tainted_;
-
-      /**
-       * @private
-       * @type {Promise<void>|null}
-       */
-      this.ready_ = null;
-    }
-
-    /**
-     * @private
-     */
-    initializeImage_() {
-      this.image_ = new Image();
-      if (this.crossOrigin_ !== null) {
-        this.image_.crossOrigin = this.crossOrigin_;
-      }
-      if (this.referrerPolicy_ !== undefined) {
-        this.image_.referrerPolicy = this.referrerPolicy_;
-      }
-    }
-
-    /**
-     * @private
-     * @return {boolean} The image canvas is tainted.
-     */
-    isTainted_() {
-      if (this.tainted_ === undefined && this.imageState_ === ImageState.LOADED) {
-        const image = this.image_;
-        if (!image) {
-          return false;
-        }
-        if (!taintedTestContext) {
-          taintedTestContext = createCanvasContext2D(1, 1, undefined, {
-            willReadFrequently: true,
-          });
-        }
-        taintedTestContext.drawImage(
-          /** @type {CanvasImageSource} */ (image),
-          0,
-          0,
-        );
-        try {
-          taintedTestContext.getImageData(0, 0, 1, 1);
-          this.tainted_ = false;
-        } catch {
-          taintedTestContext = null;
-          this.tainted_ = true;
-        }
-      }
-      return this.tainted_ === true;
-    }
-
-    /**
-     * @private
-     */
-    dispatchChangeEvent_() {
-      this.dispatchEvent(EventType.CHANGE);
-    }
-
-    /**
-     * @private
-     */
-    handleImageError_() {
-      this.imageState_ = ImageState.ERROR;
-      this.dispatchChangeEvent_();
-    }
-
-    /**
-     * @private
-     */
-    handleImageLoad_() {
-      this.imageState_ = ImageState.LOADED;
-      const image = this.image_;
-      if (image && 'width' in image && 'height' in image) {
-        this.size_ = [image.width, image.height];
-      }
-      this.dispatchChangeEvent_();
-    }
-
-    /**
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image or Canvas element or image bitmap.
-     */
-    getImage(pixelRatio) {
-      if (!this.image_) {
-        this.initializeImage_();
-      }
-      this.replaceColor_(pixelRatio);
-      const image = this.image_;
-      return this.canvas_[pixelRatio]
-        ? this.canvas_[pixelRatio]
-        : /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
-            image
-          );
-    }
-
-    /**
-     * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} image Image.
-     */
-    setImage(image) {
-      this.image_ = image;
-    }
-
-    /**
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {number} Image or Canvas element.
-     */
-    getPixelRatio(pixelRatio) {
-      this.replaceColor_(pixelRatio);
-      return this.canvas_[pixelRatio] ? pixelRatio : 1;
-    }
-
-    /**
-     * @return {import("../ImageState.js").default} Image state.
-     */
-    getImageState() {
-      return this.imageState_;
-    }
-
-    /**
-     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image element.
-     */
-    getHitDetectionImage() {
-      if (!this.image_) {
-        this.initializeImage_();
-      }
-      if (!this.hitDetectionImage_) {
-        if (this.isTainted_()) {
-          const size = this.size_;
-          if (!size) {
-            return /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
-              this.image_
-            );
-          }
-          const width = size[0];
-          const height = size[1];
-          const context = createCanvasContext2D(width, height);
-          context.fillRect(0, 0, width, height);
-          this.hitDetectionImage_ = context.canvas;
-        } else {
-          this.hitDetectionImage_ = this.image_;
-        }
-      }
-      return /** @type {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} */ (
-        this.hitDetectionImage_
-      );
-    }
-
-    /**
-     * Get the size of the icon (in pixels).
-     * @return {import("../size.js").Size|null} Image size.
-     */
-    getSize() {
-      return this.size_;
-    }
-
-    /**
-     * @return {string|undefined} Image src.
-     */
-    getSrc() {
-      return this.src_;
-    }
-
-    /**
-     * Load not yet loaded URI.
-     */
-    load() {
-      if (this.imageState_ !== ImageState.IDLE) {
-        return;
-      }
-      if (!this.image_) {
-        this.initializeImage_();
-      }
-
-      this.imageState_ = ImageState.LOADING;
-      try {
-        if (this.src_ !== undefined) {
-          /** @type {HTMLImageElement} */ (this.image_).src = this.src_;
-        }
-      } catch {
-        this.handleImageError_();
-      }
-      if (this.image_ instanceof HTMLImageElement) {
-        decodeFallback(this.image_, this.src_)
-          .then((image) => {
-            this.image_ = image;
-            this.handleImageLoad_();
-          })
-          .catch(this.handleImageError_.bind(this));
-      }
-    }
-
-    /**
-     * @param {number} pixelRatio Pixel ratio.
-     * @private
-     */
-    replaceColor_(pixelRatio) {
-      if (
-        !this.color_ ||
-        this.canvas_[pixelRatio] ||
-        this.imageState_ !== ImageState.LOADED
-      ) {
-        return;
-      }
-
-      const image = this.image_;
-      if (!image) {
-        return;
-      }
-      const ctx = createCanvasContext2D(
-        Math.ceil(image.width * pixelRatio),
-        Math.ceil(image.height * pixelRatio),
-      );
-      const canvas = ctx.canvas;
-
-      ctx.scale(pixelRatio, pixelRatio);
-      ctx.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0);
-
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = asString(this.color_);
-      ctx.fillRect(0, 0, canvas.width / pixelRatio, canvas.height / pixelRatio);
-
-      ctx.globalCompositeOperation = 'destination-in';
-      ctx.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0);
-
-      this.canvas_[pixelRatio] = canvas;
-    }
-
-    /**
-     * @return {Promise<void>} Promise that resolves when the image is loaded.
-     */
-    ready() {
-      if (!this.ready_) {
-        this.ready_ = new Promise((resolve) => {
-          if (
-            this.imageState_ === ImageState.LOADED ||
-            this.imageState_ === ImageState.ERROR
-          ) {
-            resolve();
-          } else {
-            const onChange = () => {
-              if (
-                this.imageState_ === ImageState.LOADED ||
-                this.imageState_ === ImageState.ERROR
-              ) {
-                this.removeEventListener(EventType.CHANGE, onChange);
-                resolve();
-              }
-            };
-            this.addEventListener(EventType.CHANGE, onChange);
-          }
-        });
-      }
-      return this.ready_;
-    }
-  }
-
-  /**
-   * @param {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null} image Image.
-   * @param {string|undefined} src Src.
-   * @param {import('../dom.js').ImageAttributes} imageAttributes Image attributes options.
-   * @param {import("../ImageState.js").default|undefined} imageState Image state.
-   * @param {import("../color.js").Color|string|null} color Color.
-   * @param {boolean} [pattern] Also cache a `repeat` pattern with the icon image.
-   * @return {IconImage} Icon image.
-   */
-  function get(image, src, imageAttributes, imageState, color, pattern) {
-    let iconImage =
-      src === undefined ? undefined : shared.get(src, color);
-    if (!iconImage) {
-      iconImage = new IconImage(
-        image,
-        image && 'src' in image ? image.src || undefined : src,
-        imageAttributes,
-        imageState,
-        color,
-      );
-      if (src !== undefined) {
-        shared.set(src, color, iconImage, pattern);
-      }
-    }
-    if (
-      pattern &&
-      iconImage &&
-      src !== undefined &&
-      !shared.getPattern(src, color)
-    ) {
-      shared.set(src, color, iconImage, pattern);
-    }
-    return iconImage;
-  }
-
-  /**
-   * @module ol/colorlike
-   */
-
-  /**
-   * @typedef {Object} PatternDescriptor
-   * @property {string} src Pattern image URL
-   * @property {import("./color.js").Color|string} [color] Color to tint the pattern with.
-   * @property {import("./size.js").Size} [size] Size of the desired slice from the pattern image.
-   * Use this together with `offset` when the pattern image is a sprite sheet.
-   * @property {import("./size.js").Size} [offset] Offset of the desired slice from the pattern image.
-   * Use this together with `size` when the pattern image is a sprite sheet.
-   */
-
-  /**
-   * A type accepted by CanvasRenderingContext2D.fillStyle
-   * or CanvasRenderingContext2D.strokeStyle.
-   * Represents a color, [CanvasPattern](https://developer.mozilla.org/en-US/docs/Web/API/CanvasPattern),
-   * or [CanvasGradient](https://developer.mozilla.org/en-US/docs/Web/API/CanvasGradient). The origin for
-   * patterns and gradients as fill style is an increment of 512 css pixels from map coordinate
-   * `[0, 0]`. For seamless repeat patterns, width and height of the pattern image
-   * must be a factor of two (2, 4, 8, ..., 512).
-   *
-   * @typedef {string|CanvasPattern|CanvasGradient} ColorLike
-   * @api
-   */
-
-  /**
-   * @param {import("./color.js").Color|ColorLike|PatternDescriptor|null} color Color.
-   * @return {ColorLike|null} The color as an {@link ol/colorlike~ColorLike}.
-   * @api
-   */
-  function asColorLike(color) {
-    if (!color) {
-      return null;
-    }
-    if (Array.isArray(color)) {
-      return toString(color);
-    }
-    if (typeof color === 'object' && 'src' in color) {
-      return asCanvasPattern(color);
-    }
-    return color;
-  }
-
-  /**
-   * @param {PatternDescriptor} pattern Pattern descriptor.
-   * @return {CanvasPattern|null} Canvas pattern or null if the pattern referenced in the
-   * PatternDescriptor was not found in the icon image cache.
-   */
-  function asCanvasPattern(pattern) {
-    if (!pattern.offset || !pattern.size) {
-      return shared.getPattern(pattern.src, pattern.color ?? null);
-    }
-
-    const cacheKey = pattern.src + ':' + pattern.offset;
-
-    const canvasPattern = shared.getPattern(cacheKey, pattern.color ?? null);
-    if (canvasPattern) {
-      return canvasPattern;
-    }
-
-    const iconImage = shared.get(pattern.src, null);
-    if (!iconImage || iconImage.getImageState() !== ImageState.LOADED) {
-      return null;
-    }
-    const patternCanvasContext = createCanvasContext2D(
-      pattern.size[0],
-      pattern.size[1],
-    );
-    patternCanvasContext.drawImage(
-      iconImage.getImage(1),
-      pattern.offset[0],
-      pattern.offset[1],
-      pattern.size[0],
-      pattern.size[1],
-      0,
-      0,
-      pattern.size[0],
-      pattern.size[1],
-    );
-    get(
-      patternCanvasContext.canvas,
-      cacheKey,
-      {},
-      ImageState.LOADED,
-      pattern.color ?? null,
-      true,
-    );
-    return shared.getPattern(cacheKey, pattern.color ?? null);
-  }
-
-  /**
    * Offsets a line string to the left / right along its segments direction.
    * Offset is applied to each segment of the line in the direciton of the segment normal (positive offset goes "right" relative to the line direction).
    * For very sharp angles between segments, the function falls back to offsetting along the segment normal direction to avoid excessively long miters.
@@ -11124,697 +15210,6 @@ var venomaps = (function () {
      * @param {import("../render/canvas.js").DeclutterImageWithText} [declutterImageWithText] Shared data for combined decluttering with an image style.
      */
     setTextStyle(textStyle, declutterImageWithText) {}
-  }
-
-  /**
-   * @module ol/css
-   */
-
-  /**
-   * @typedef {Object} FontParameters
-   * @property {string} style Style.
-   * @property {string} variant Variant.
-   * @property {string} weight Weight.
-   * @property {string} size Size.
-   * @property {string} lineHeight LineHeight.
-   * @property {string} family Family.
-   * @property {Array<string>} families Families.
-   */
-
-  /**
-   * The CSS class for hidden feature.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_HIDDEN = 'ol-hidden';
-
-  /**
-   * The CSS class that we'll give the DOM elements to have them selectable.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_SELECTABLE = 'ol-selectable';
-
-  /**
-   * The CSS class that we'll give the DOM elements to have them unselectable.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_UNSELECTABLE = 'ol-unselectable';
-
-  /**
-   * The CSS class for unsupported feature.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_UNSUPPORTED = 'ol-unsupported';
-
-  /**
-   * The CSS class for controls.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_CONTROL = 'ol-control';
-
-  /**
-   * The CSS class that we'll give the DOM elements that are collapsed, i.e.
-   * to those elements which usually can be expanded.
-   *
-   * @const
-   * @type {string}
-   */
-  const CLASS_COLLAPSED = 'ol-collapsed';
-
-  /**
-   * From https://stackoverflow.com/questions/10135697/regex-to-parse-any-css-font
-   * @type {RegExp}
-   */
-  const fontRegEx = new RegExp(
-    [
-      '^\\s*(?=(?:(?:[-a-z]+\\s*){0,2}(italic|oblique))?)',
-      '(?=(?:(?:[-a-z]+\\s*){0,2}(small-caps))?)',
-      '(?=(?:(?:[-a-z]+\\s*){0,2}(bold(?:er)?|lighter|[1-9]00 ))?)',
-      '(?:(?:normal|\\1|\\2|\\3)\\s*){0,3}((?:xx?-)?',
-      '(?:small|large)|medium|smaller|larger|[\\.\\d]+(?:\\%|in|[cem]m|ex|p[ctx]))',
-      '(?:\\s*\\/\\s*(normal|[\\.\\d]+(?:\\%|in|[cem]m|ex|p[ctx])?))',
-      '?\\s*([-,\\"\\\'\\sa-z0-9]+?)\\s*$',
-    ].join(''),
-    'i',
-  );
-  /** @type {Array<'style'|'variant'|'weight'|'size'|'lineHeight'|'family'>} */
-  const fontRegExMatchIndex = [
-    'style',
-    'variant',
-    'weight',
-    'size',
-    'lineHeight',
-    'family',
-  ];
-
-  /** @type {Object<string|number, number>} */
-  const fontWeights = {
-    normal: 400,
-    bold: 700,
-  };
-
-  /**
-   * Get the list of font families from a font spec.  Note that this doesn't work
-   * for font families that have commas in them.
-   * @param {string} fontSpec The CSS font property.
-   * @return {FontParameters|null} The font parameters (or null if the input spec is invalid).
-   */
-  const getFontParameters = function (fontSpec) {
-    const match = fontSpec.match(fontRegEx);
-    if (!match) {
-      return null;
-    }
-    const style = /** @type {FontParameters} */ ({
-      lineHeight: 'normal',
-      size: '1.2em',
-      style: 'normal',
-      weight: '400',
-      variant: 'normal',
-    });
-    for (let i = 0, ii = fontRegExMatchIndex.length; i < ii; ++i) {
-      const value = match[i + 1];
-      if (value !== undefined) {
-        style[fontRegExMatchIndex[i]] =
-          typeof value === 'string' ? value.trim() : value;
-      }
-    }
-    if (isNaN(Number(style.weight)) && style.weight in fontWeights) {
-      style.weight = fontWeights[style.weight];
-    }
-    style.families = style.family
-      .split(/,\s?/)
-      .map((f) => f.trim().replace(/^['"]|['"]$/g, ''));
-    return style;
-  };
-
-  /**
-   * @module ol/render/canvas
-   */
-
-  /**
-   * @typedef {'Circle' | 'Image' | 'LineString' | 'Polygon' | 'Text' | 'Default'} BuilderType
-   */
-
-  /**
-   * @typedef {Object} FillState
-   * @property {import("../colorlike.js").ColorLike} fillStyle FillStyle.
-   */
-
-  /**
-   * @typedef Label
-   * @property {number} width Width.
-   * @property {number} height Height.
-   * @property {Array<*>} contextInstructions ContextInstructions.
-   */
-
-  /**
-   * @typedef {Object} FillStrokeState
-   * @property {import("../colorlike.js").ColorLike} [currentFillStyle] Current FillStyle.
-   * @property {import("../colorlike.js").ColorLike} [currentStrokeStyle] Current StrokeStyle.
-   * @property {CanvasLineCap} [currentLineCap] Current LineCap.
-   * @property {Array<number>|null} currentLineDash Current LineDash.
-   * @property {number} [currentLineDashOffset] Current LineDashOffset.
-   * @property {CanvasLineJoin} [currentLineJoin] Current LineJoin.
-   * @property {number} [currentLineWidth] Current LineWidth.
-   * @property {number} [currentMiterLimit] Current MiterLimit.
-   * @property {number} [currentStrokeOffset] Current StrokeOffset.
-   * @property {number} [lastStroke] Last stroke.
-   * @property {import("../colorlike.js").ColorLike} [fillStyle] FillStyle.
-   * @property {import("../colorlike.js").ColorLike} [strokeStyle] StrokeStyle.
-   * @property {CanvasLineCap} [lineCap] LineCap.
-   * @property {Array<number>|null} lineDash LineDash.
-   * @property {number} [lineDashOffset] LineDashOffset.
-   * @property {CanvasLineJoin} [lineJoin] LineJoin.
-   * @property {number} [lineWidth] LineWidth.
-   * @property {number} [miterLimit] MiterLimit.
-   * @property {number} [strokeOffset] StrokeOffset.
-   * @property {number} [fillPatternScale] Fill pattern scale.
-   */
-
-  /**
-   * @typedef {Object} StrokeState
-   * @property {CanvasLineCap} lineCap LineCap.
-   * @property {Array<number>} lineDash LineDash.
-   * @property {number} lineDashOffset LineDashOffset.
-   * @property {CanvasLineJoin} lineJoin LineJoin.
-   * @property {number} lineWidth LineWidth.
-   * @property {number} miterLimit MiterLimit.
-   * @property {number} [strokeOffset] StrokeOffset.
-   * @property {import("../colorlike.js").ColorLike} strokeStyle StrokeStyle.
-   */
-
-  /**
-   * @typedef {Object} TextState
-   * @property {string} font Font.
-   * @property {CanvasTextAlign} [textAlign] TextAlign.
-   * @property {number} [repeat] Repeat.
-   * @property {import("../style/Text.js").TextJustify} [justify] Justify.
-   * @property {CanvasTextBaseline} textBaseline TextBaseline.
-   * @property {import("../style/Text.js").TextPlacement} [placement] Placement.
-   * @property {number} [maxAngle] MaxAngle.
-   * @property {boolean} [overflow] Overflow.
-   * @property {import("../style/Fill.js").default} [backgroundFill] BackgroundFill.
-   * @property {import("../style/Stroke.js").default} [backgroundStroke] BackgroundStroke.
-   * @property {import("../size.js").Size} [scale] Scale.
-   * @property {Array<number>} [padding] Padding.
-   */
-
-  /**
-   * @typedef {Object} SerializableInstructions
-   * @property {Array<*>} instructions The rendering instructions.
-   * @property {Array<*>} hitDetectionInstructions The rendering hit detection instructions.
-   * @property {Array<number>} coordinates The array of all coordinates.
-   * @property {!Object<string, TextState>} [textStates] The text states (decluttering).
-   * @property {!Object<string, FillState>} [fillStates] The fill states (decluttering).
-   * @property {!Object<string, StrokeState>} [strokeStates] The stroke states (decluttering).
-   */
-
-  /**
-   * @typedef {Object<number, import("./canvas/Executor.js").ReplayImageOrLabelArgs>} DeclutterImageWithText
-   */
-
-  /**
-   * @const
-   * @type {string}
-   */
-  const defaultFont = '10px sans-serif';
-
-  /**
-   * @const
-   * @type {string}
-   */
-  const defaultFillStyle = '#000';
-
-  /**
-   * @const
-   * @type {CanvasLineCap}
-   */
-  const defaultLineCap = 'round';
-
-  /**
-   * @const
-   * @type {Array<number>}
-   */
-  const defaultLineDash = [];
-
-  /**
-   * @const
-   * @type {number}
-   */
-  const defaultLineDashOffset = 0;
-
-  /**
-   * @const
-   * @type {CanvasLineJoin}
-   */
-  const defaultLineJoin = 'round';
-
-  /**
-   * @const
-   * @type {number}
-   */
-  const defaultMiterLimit = 10;
-
-  /**
-   * @const
-   * @type {number}
-   */
-  const defaultStrokeOffset = 0;
-
-  /**
-   * @const
-   * @type {import("../colorlike.js").ColorLike}
-   */
-  const defaultStrokeStyle = '#000';
-
-  /**
-   * @const
-   * @type {CanvasTextAlign}
-   */
-  const defaultTextAlign = 'center';
-
-  /**
-   * @const
-   * @type {CanvasTextBaseline}
-   */
-  const defaultTextBaseline = 'middle';
-
-  /**
-   * @const
-   * @type {Array<number>}
-   */
-  const defaultPadding = [0, 0, 0, 0];
-
-  /**
-   * @const
-   * @type {number}
-   */
-  const defaultLineWidth = 1;
-
-  /**
-   * @type {BaseObject}
-   */
-  const checkedFonts = new BaseObject();
-
-  /**
-   * @type {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|null}
-   */
-  let measureContext = null;
-
-  /**
-   * @type {string}
-   */
-  let measureFont;
-
-  /**
-   * @type {!Object<string, number>}
-   */
-  const textHeights = {};
-
-  const genericFontFamilies = new Set([
-    'serif',
-    'sans-serif',
-    'monospace',
-    'cursive',
-    'fantasy',
-    'system-ui',
-    'ui-serif',
-    'ui-sans-serif',
-    'ui-monospace',
-    'ui-rounded',
-    'emoji',
-    'math',
-    'fangsong',
-  ]);
-
-  /**
-   * @param {string} style Css font-style
-   * @param {string} weight Css font-weight
-   * @param {string} family Css font-family
-   * @return {string} Font key.
-   */
-  function getFontKey(style, weight, family) {
-    return `${style} ${weight} 16px "${family}"`;
-  }
-
-  /**
-   * Clears the label cache when a font becomes available.
-   * @param {string} fontSpec CSS font spec.
-   */
-  const registerFont = (function () {
-    const retries = 100;
-    /** @type {ReturnType<typeof setTimeout>|undefined} */
-    let timeout;
-    /** @type {FontFaceSet} */
-    let fontFaceSet;
-
-    /**
-     * @param {string} fontSpec Css font spec
-     * @return {Promise<boolean>} Font with style and weight is available
-     */
-    async function isAvailable(fontSpec) {
-      await fontFaceSet.ready;
-      const fontParams = getFontParameters(fontSpec);
-      if (!fontParams) {
-        return false;
-      }
-      const checkFamily = fontParams.families[0].toLowerCase();
-      const checkWeight = fontParams.weight;
-      /** @type {Array<FontFace>} */
-      const matching = [];
-      fontFaceSet.forEach(
-        /**
-         * @param {FontFace} f Font face.
-         */
-        (f) => {
-          const family = f.family.replace(/^['"]|['"]$/g, '').toLowerCase();
-          const weight = fontWeights[f.weight] || f.weight;
-          if (
-            family === checkFamily &&
-            f.style === fontParams.style &&
-            weight == checkWeight
-          ) {
-            matching.push(f);
-          }
-        },
-      );
-      if (matching.length === 0) {
-        return false;
-      }
-      // Load each matching face with `FontFace.load()` instead of querying the
-      // set with `FontFaceSet.load()`. The latter only resolves faces whose
-      // `unicode-range` covers its (default) test string, so subset fonts -
-      // e.g. those served by Google Fonts - would never be detected.
-      const loaded = await Promise.all(
-        matching.map((f) =>
-          f.load().then(
-            () => true, // available
-            () => false, // not available
-          ),
-        ),
-      );
-      return loaded.some((available) => available);
-    }
-
-    async function check() {
-      await fontFaceSet.ready;
-      let done = true;
-      const checkedFontsProperties = checkedFonts.getProperties();
-      const fonts = Object.keys(checkedFontsProperties).filter(
-        (key) => checkedFontsProperties[key] < retries,
-      );
-      for (let i = fonts.length - 1; i >= 0; --i) {
-        const font = fonts[i];
-        let currentRetries = checkedFontsProperties[font];
-        if (currentRetries < retries) {
-          if (await isAvailable(font)) {
-            clear(textHeights);
-            checkedFonts.set(font, retries);
-          } else {
-            currentRetries += 10;
-            checkedFonts.set(font, currentRetries, true);
-            if (currentRetries < retries) {
-              done = false;
-            }
-          }
-        }
-      }
-      timeout = undefined;
-      if (!done) {
-        timeout = setTimeout(check, 100);
-      }
-    }
-
-    return async function (/** @type {string} */ fontSpec) {
-      if (!fontFaceSet) {
-        fontFaceSet = WORKER_OFFSCREEN_CANVAS ? self.fonts : document.fonts;
-      }
-      const fontParams = getFontParameters(fontSpec);
-      if (!fontParams) {
-        return;
-      }
-      const families = fontParams.families;
-      let needCheck = false;
-      for (const family of families) {
-        if (genericFontFamilies.has(family)) {
-          continue;
-        }
-        const key = getFontKey(fontParams.style, fontParams.weight, family);
-        if (checkedFonts.get(key) !== undefined) {
-          continue;
-        }
-        checkedFonts.set(key, 0, true);
-        needCheck = true;
-      }
-      if (needCheck) {
-        clearTimeout(timeout);
-        timeout = setTimeout(check, 100);
-      }
-    };
-  })();
-
-  /**
-   * @param {string} font Font to use for measuring.
-   * @return {import("../size.js").Size} Measurement.
-   */
-  const measureTextHeight = (function () {
-    /**
-     * @type {HTMLDivElement}
-     */
-    let measureElement;
-    return function (/** @type {string} */ fontSpec) {
-      let height = textHeights[fontSpec];
-      if (height == undefined) {
-        if (WORKER_OFFSCREEN_CANVAS) {
-          const fontParams = getFontParameters(fontSpec);
-          const metrics = measureText(fontSpec, 'Žg');
-          const lineHeight =
-            !fontParams || isNaN(Number(fontParams.lineHeight))
-              ? 1.2
-              : Number(fontParams.lineHeight);
-          height =
-            lineHeight *
-            (metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent);
-        } else {
-          if (!measureElement) {
-            measureElement = document.createElement('div');
-            measureElement.innerHTML = 'M';
-            measureElement.style.minHeight = '0';
-            measureElement.style.maxHeight = 'none';
-            measureElement.style.height = 'auto';
-            measureElement.style.padding = '0';
-            measureElement.style.border = 'none';
-            measureElement.style.position = 'absolute';
-            measureElement.style.display = 'block';
-            measureElement.style.left = '-99999px';
-          }
-          measureElement.style.font = fontSpec;
-          document.body.appendChild(measureElement);
-          height = measureElement.offsetHeight;
-          document.body.removeChild(measureElement);
-        }
-        textHeights[fontSpec] = height;
-      }
-      return height;
-    };
-  })();
-
-  /**
-   * @param {string} font Font.
-   * @param {string} text Text.
-   * @return {TextMetrics} Text metrics.
-   */
-  function measureText(font, text) {
-    if (!measureContext) {
-      measureContext = createCanvasContext2D(1, 1);
-    }
-    if (font != measureFont) {
-      measureContext.font = font;
-      measureFont = measureContext.font;
-    }
-    return measureContext.measureText(text);
-  }
-
-  /**
-   * @param {string} font Font.
-   * @param {string} text Text.
-   * @return {number} Width.
-   */
-  function measureTextWidth(font, text) {
-    return measureText(font, text).width;
-  }
-
-  /**
-   * Measure text width using a cache.
-   * @param {string} font The font.
-   * @param {string} text The text to measure.
-   * @param {Object<string, number>} cache A lookup of cached widths by text.
-   * @return {number} The text width.
-   */
-  function measureAndCacheTextWidth(font, text, cache) {
-    if (text in cache) {
-      return cache[text];
-    }
-    const width = text
-      .split('\n')
-      .reduce((prev, curr) => Math.max(prev, measureTextWidth(font, curr)), 0);
-    cache[text] = width;
-    return width;
-  }
-
-  /**
-   * @param {TextState} baseStyle Base style.
-   * @param {Array<string>} chunks Text chunks to measure.
-   * @return {{width: number, height: number, widths: Array<number>, heights: Array<number>, lineWidths: Array<number>}}} Text metrics.
-   */
-  function getTextDimensions(baseStyle, chunks) {
-    const widths = [];
-    const heights = [];
-    const lineWidths = [];
-    let width = 0;
-    let lineWidth = 0;
-    let height = 0;
-    let lineHeight = 0;
-    for (let i = 0, ii = chunks.length; i <= ii; i += 2) {
-      const text = chunks[i];
-      if (text === '\n' || i === ii) {
-        width = Math.max(width, lineWidth);
-        lineWidths.push(lineWidth);
-        lineWidth = 0;
-        height += lineHeight;
-        lineHeight = 0;
-        continue;
-      }
-      const font = chunks[i + 1] || baseStyle.font;
-      const currentWidth = measureTextWidth(font, text);
-      widths.push(currentWidth);
-      lineWidth += currentWidth;
-      const currentHeight = measureTextHeight(font);
-      heights.push(currentHeight);
-      lineHeight = Math.max(lineHeight, currentHeight);
-    }
-    return {width, height, widths, heights, lineWidths};
-  }
-
-  /**
-   * @param {CanvasRenderingContext2D|import("../render/canvas/ZIndexContext.js").ZIndexContextProxy} context Context.
-   * @param {import("../transform.js").Transform|null} transform Transform.
-   * @param {number} opacity Opacity.
-   * @param {Label|HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} labelOrImage Label.
-   * @param {number} originX Origin X.
-   * @param {number} originY Origin Y.
-   * @param {number} w Width.
-   * @param {number} h Height.
-   * @param {number} x X.
-   * @param {number} y Y.
-   * @param {import("../size.js").Size} scale Scale.
-   */
-  function drawImageOrLabel(
-    context,
-    transform,
-    opacity,
-    labelOrImage,
-    originX,
-    originY,
-    w,
-    h,
-    x,
-    y,
-    scale,
-  ) {
-    context.save();
-
-    if (opacity !== 1) {
-      if (context.globalAlpha === undefined) {
-        context.globalAlpha = function (
-          /** @type {CanvasRenderingContext2D} */ ctx,
-        ) {
-          return (ctx.globalAlpha *= opacity);
-        };
-      } else {
-        /** @type {CanvasRenderingContext2D} */ (context).globalAlpha *= opacity;
-      }
-    }
-    if (transform) {
-      context.transform.apply(
-        context,
-        /** @type {[number, number, number, number, number, number]} */ (
-          transform
-        ),
-      );
-    }
-
-    if (/** @type {*} */ (labelOrImage).contextInstructions) {
-      // label
-      context.translate(x, y);
-      context.scale(scale[0], scale[1]);
-      executeLabelInstructions(/** @type {Label} */ (labelOrImage), context);
-    } else if (scale[0] < 0 || scale[1] < 0) {
-      // flipped image
-      context.translate(x, y);
-      context.scale(scale[0], scale[1]);
-      context.drawImage(
-        /** @type {HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} */ (
-          labelOrImage
-        ),
-        originX,
-        originY,
-        w,
-        h,
-        0,
-        0,
-        w,
-        h,
-      );
-    } else {
-      // if image not flipped translate and scale can be avoided
-      context.drawImage(
-        /** @type {HTMLCanvasElement|HTMLImageElement|HTMLVideoElement} */ (
-          labelOrImage
-        ),
-        originX,
-        originY,
-        w,
-        h,
-        x,
-        y,
-        w * scale[0],
-        h * scale[1],
-      );
-    }
-
-    context.restore();
-  }
-
-  /**
-   * @param {Label} label Label.
-   * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context Context.
-   */
-  function executeLabelInstructions(label, context) {
-    const ctx = /** @type {CanvasRenderingContext2D} */ (context);
-    const contextInstructions = label.contextInstructions;
-    for (let i = 0, ii = contextInstructions.length; i < ii; i += 2) {
-      if (Array.isArray(contextInstructions[i + 1])) {
-        const method = /** @type {string} */ (contextInstructions[i]);
-        /** @type {Function} */ (
-          /** @type {Object<string, *>} */ (ctx)[method]
-        ).apply(ctx, contextInstructions[i + 1]);
-      } else {
-        const property = /** @type {string} */ (contextInstructions[i]);
-        // Context properties like `canvas` are read-only on the type; assign via index cast.
-        /** @type {Object<string, *>} */ (ctx)[property] =
-          contextInstructions[i + 1];
-      }
-    }
   }
 
   /**
@@ -15085,7 +18480,7 @@ var venomaps = (function () {
      */
     transform(projection) {
       projection = /** @type {import("../proj/Projection.js").default} */ (
-        get$1(projection)
+        get(projection)
       );
       const pixelExtent = projection.getExtent();
       const projectedExtent = projection.getWorldExtent();
@@ -16083,7 +19478,7 @@ var venomaps = (function () {
        * @protected
        * @type {import("../proj/Projection.js").default|null}
        */
-      this.projection = get$1(options.projection);
+      this.projection = get(options.projection);
 
       /**
        * @private
@@ -17600,2629 +20995,6 @@ var venomaps = (function () {
     setOverlaps(overlaps) {
       this.overlaps_ = overlaps;
       this.changed();
-    }
-  }
-
-  /**
-   * @module ol/style/Fill
-   */
-
-
-  /**
-   * @typedef {Object} Options
-   * @property {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} [color=null] A color,
-   * gradient or pattern.
-   * See {@link module:ol/color~Color} and {@link module:ol/colorlike~ColorLike} for possible formats. For polygon fills (not for {@link import("./RegularShape.js").default} fills),
-   * a pattern can also be provided as {@link module:ol/colorlike~PatternDescriptor}.
-   * Default null; if null, the Canvas/renderer default black will be used.
-   */
-
-  /**
-   * @classdesc
-   * Set fill style for vector features.
-   * @api
-   */
-  class Fill {
-    /**
-     * @param {Options} [options] Options.
-     */
-    constructor(options) {
-      options = options || {};
-
-      /**
-       * @private
-       * @type {import("./IconImage.js").default|null}
-       */
-      this.patternImage_ = null;
-
-      /**
-       * @private
-       * @type {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null}
-       */
-      this.color_ = null;
-      if (options.color !== undefined) {
-        this.setColor(options.color);
-      }
-    }
-
-    /**
-     * Clones the style. The color is not cloned if it is a {@link module:ol/colorlike~ColorLike}.
-     * @return {Fill} The cloned style.
-     * @api
-     */
-    clone() {
-      const color = this.getColor();
-      return new Fill({
-        color: Array.isArray(color) ? color.slice() : color || undefined,
-      });
-    }
-
-    /**
-     * Get the fill color.
-     * @return {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} Color.
-     * @api
-     */
-    getColor() {
-      return this.color_;
-    }
-
-    /**
-     * Set the color.
-     *
-     * @param {import("../color.js").Color|import("../colorlike.js").ColorLike|import('../colorlike.js').PatternDescriptor|null} color Color.
-     * @api
-     */
-    setColor(color) {
-      if (color !== null && typeof color === 'object' && 'src' in color) {
-        const patternImage = get(
-          null,
-          color.src,
-          {crossOrigin: 'anonymous'},
-          undefined,
-          color.offset ? null : color.color ? color.color : null,
-          !(color.offset && color.size),
-        );
-        patternImage.ready().then(() => {
-          this.patternImage_ = null;
-        });
-        if (patternImage.getImageState() === ImageState.IDLE) {
-          patternImage.load();
-        }
-        if (patternImage.getImageState() === ImageState.LOADING) {
-          this.patternImage_ = patternImage;
-        }
-      }
-      this.color_ = color;
-    }
-
-    /**
-     * @return {string} Key of the fill for cache lookup.
-     */
-    getKey() {
-      const fill = this.getColor();
-      if (!fill) {
-        return '';
-      }
-      return fill instanceof CanvasPattern || fill instanceof CanvasGradient
-        ? getUid(/** @type {Object} */ (fill))
-        : typeof fill === 'object' && 'src' in fill
-          ? fill.src + ':' + fill.offset
-          : asArray(fill).toString();
-    }
-
-    /**
-     * @return {boolean} The fill style is loading an image pattern.
-     */
-    loading() {
-      return !!this.patternImage_;
-    }
-
-    /**
-     * @return {Promise<void>} `false` or a promise that resolves when the style is ready to use.
-     */
-    ready() {
-      return this.patternImage_ ? this.patternImage_.ready() : Promise.resolve();
-    }
-  }
-
-  /**
-   * @module ol/style/Stroke
-   */
-
-  /**
-   * @typedef {Object} Options
-   * @property {import("../color.js").Color|import("../colorlike.js").ColorLike} [color] A color, gradient or pattern.
-   * See {@link module:ol/color~Color} and {@link module:ol/colorlike~ColorLike} for possible formats.
-   * Default null; if null, the Canvas/renderer default black will be used.
-   * @property {CanvasLineCap} [lineCap='round'] Line cap style: `butt`, `round`, or `square`.
-   * @property {CanvasLineJoin} [lineJoin='round'] Line join style: `bevel`, `round`, or `miter`.
-   * @property {Array<number>} [lineDash] Line dash pattern. Default is `null` (no dash).
-   * @property {number} [lineDashOffset=0] Line dash offset.
-   * @property {number} [miterLimit=10] Miter limit.
-   * @property {number} [offset] Line offset in pixels along the normal. A positive value offsets the line to the right,
-   * relative to the direction of the line. Default is `undefined` (no offset).
-   * @property {number} [width] Width.
-   */
-
-  /**
-   * @classdesc
-   * Set stroke style for vector features.
-   * Note that the defaults given are the Canvas defaults, which will be used if
-   * option is not defined. The `get` functions return whatever was entered in
-   * the options; they will not return the default.
-   * @api
-   */
-  class Stroke {
-    /**
-     * @param {Options} [options] Options.
-     */
-    constructor(options) {
-      options = options || {};
-
-      /**
-       * @private
-       * @type {import("../color.js").Color|import("../colorlike.js").ColorLike|null}
-       */
-      this.color_ = options.color !== undefined ? options.color : null;
-
-      /**
-       * @private
-       * @type {CanvasLineCap|undefined}
-       */
-      this.lineCap_ = options.lineCap;
-
-      /**
-       * @private
-       * @type {Array<number>|null}
-       */
-      this.lineDash_ = options.lineDash !== undefined ? options.lineDash : null;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.lineDashOffset_ = options.lineDashOffset;
-
-      /**
-       * @private
-       * @type {CanvasLineJoin|undefined}
-       */
-      this.lineJoin_ = options.lineJoin;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.miterLimit_ = options.miterLimit;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.offset_ = options.offset;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.width_ = options.width;
-    }
-
-    /**
-     * Clones the style.
-     * @return {Stroke} The cloned style.
-     * @api
-     */
-    clone() {
-      const color = this.getColor();
-      return new Stroke({
-        color: Array.isArray(color) ? color.slice() : color || undefined,
-        lineCap: this.getLineCap(),
-        lineDash: this.getLineDash()?.slice(),
-        lineDashOffset: this.getLineDashOffset(),
-        lineJoin: this.getLineJoin(),
-        miterLimit: this.getMiterLimit(),
-        offset: this.getOffset(),
-        width: this.getWidth(),
-      });
-    }
-
-    /**
-     * Get the stroke color.
-     * @return {import("../color.js").Color|import("../colorlike.js").ColorLike|null} Color.
-     * @api
-     */
-    getColor() {
-      return this.color_;
-    }
-
-    /**
-     * Get the line cap type for the stroke.
-     * @return {CanvasLineCap|undefined} Line cap.
-     * @api
-     */
-    getLineCap() {
-      return this.lineCap_;
-    }
-
-    /**
-     * Get the line dash style for the stroke.
-     * @return {Array<number>|null} Line dash.
-     * @api
-     */
-    getLineDash() {
-      return this.lineDash_;
-    }
-
-    /**
-     * Get the line dash offset for the stroke.
-     * @return {number|undefined} Line dash offset.
-     * @api
-     */
-    getLineDashOffset() {
-      return this.lineDashOffset_;
-    }
-
-    /**
-     * Get the line join type for the stroke.
-     * @return {CanvasLineJoin|undefined} Line join.
-     * @api
-     */
-    getLineJoin() {
-      return this.lineJoin_;
-    }
-
-    /**
-     * Get the miter limit for the stroke.
-     * @return {number|undefined} Miter limit.
-     * @api
-     */
-    getMiterLimit() {
-      return this.miterLimit_;
-    }
-
-    /**
-     * Get the line offset in pixels.
-     * @return {number|undefined} Offset.
-     * @api
-     */
-    getOffset() {
-      return this.offset_;
-    }
-
-    /**
-     * Get the stroke width.
-     * @return {number|undefined} Width.
-     * @api
-     */
-    getWidth() {
-      return this.width_;
-    }
-
-    /**
-     * Set the color.
-     *
-     * @param {import("../color.js").Color|import("../colorlike.js").ColorLike} color Color.
-     * @api
-     */
-    setColor(color) {
-      this.color_ = color;
-    }
-
-    /**
-     * Set the line cap.
-     *
-     * @param {CanvasLineCap|undefined} lineCap Line cap.
-     * @api
-     */
-    setLineCap(lineCap) {
-      this.lineCap_ = lineCap;
-    }
-
-    /**
-     * Set the line dash.
-     *
-     * @param {Array<number>|null} lineDash Line dash.
-     * @api
-     */
-    setLineDash(lineDash) {
-      this.lineDash_ = lineDash;
-    }
-
-    /**
-     * Set the line dash offset.
-     *
-     * @param {number|undefined} lineDashOffset Line dash offset.
-     * @api
-     */
-    setLineDashOffset(lineDashOffset) {
-      this.lineDashOffset_ = lineDashOffset;
-    }
-
-    /**
-     * Set the line join.
-     *
-     * @param {CanvasLineJoin|undefined} lineJoin Line join.
-     * @api
-     */
-    setLineJoin(lineJoin) {
-      this.lineJoin_ = lineJoin;
-    }
-
-    /**
-     * Set the miter limit.
-     *
-     * @param {number|undefined} miterLimit Miter limit.
-     * @api
-     */
-    setMiterLimit(miterLimit) {
-      this.miterLimit_ = miterLimit;
-    }
-
-    /**
-     * Set the line offset in pixels.
-     *
-     * @param {number|undefined} offset Offset.
-     * @api
-     */
-    setOffset(offset) {
-      this.offset_ = offset;
-    }
-
-    /**
-     * Set the width.
-     *
-     * @param {number|undefined} width Width.
-     * @api
-     */
-    setWidth(width) {
-      this.width_ = width;
-    }
-  }
-
-  /**
-   * @module ol/size
-   */
-
-
-  /**
-   * Determines if a size has a positive area.
-   * @param {Size} size The size to test.
-   * @return {boolean} The size has a positive area.
-   */
-  function hasArea(size) {
-    return size[0] > 0 && size[1] > 0;
-  }
-
-  /**
-   * Returns a size scaled by a ratio. The result will be an array of integers.
-   * @param {Size} size Size.
-   * @param {number} ratio Ratio.
-   * @param {Size} [dest] Optional reusable size array.
-   * @return {Size} The scaled size.
-   */
-  function scale(size, ratio, dest) {
-    if (dest === undefined) {
-      dest = [0, 0];
-    }
-    dest[0] = (size[0] * ratio + 0.5) | 0;
-    dest[1] = (size[1] * ratio + 0.5) | 0;
-    return dest;
-  }
-
-  /**
-   * Returns an `Size` array for the passed in number (meaning: square) or
-   * `Size` array.
-   * (meaning: non-square),
-   * @param {number|Size} size Width and height.
-   * @param {Size} [dest] Optional reusable size array.
-   * @return {Size} Size.
-   * @api
-   */
-  function toSize(size, dest) {
-    if (Array.isArray(size)) {
-      return size;
-    }
-    if (dest === undefined) {
-      dest = [size, size];
-    } else {
-      dest[0] = size;
-      dest[1] = size;
-    }
-    return dest;
-  }
-
-  /**
-   * @module ol/style/Image
-   */
-
-  /**
-   * @typedef {Object} Options
-   * @property {number} opacity Opacity.
-   * @property {boolean} rotateWithView If the image should get rotated with the view.
-   * @property {number} rotation Rotation.
-   * @property {number|import("../size.js").Size} scale Scale.
-   * @property {Array<number>} displacement Displacement.
-   * @property {import('../style/Style.js').DeclutterMode} [declutterMode] Declutter mode: `declutter`, `obstacle`, `none`.
-   */
-
-  /**
-   * @classdesc
-   * A base class used for creating subclasses and not instantiated in
-   * apps. Base class for {@link module:ol/style/Icon~Icon}, {@link module:ol/style/Circle~CircleStyle} and
-   * {@link module:ol/style/RegularShape~RegularShape}.
-   * @abstract
-   * @api
-   */
-  class ImageStyle {
-    /**
-     * @param {Options} options Options.
-     */
-    constructor(options) {
-      /**
-       * @private
-       * @type {number}
-       */
-      this.opacity_ = options.opacity;
-
-      /**
-       * @private
-       * @type {boolean}
-       */
-      this.rotateWithView_ = options.rotateWithView;
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.rotation_ = options.rotation;
-
-      /**
-       * @private
-       * @type {number|import("../size.js").Size}
-       */
-      this.scale_ = options.scale;
-
-      /**
-       * @private
-       * @type {import("../size.js").Size}
-       */
-      this.scaleArray_ = toSize(options.scale);
-
-      /**
-       * @private
-       * @type {Array<number>}
-       */
-      this.displacement_ = options.displacement;
-
-      /**
-       * @private
-       * @type {import('../style/Style.js').DeclutterMode|undefined}
-       */
-      this.declutterMode_ = options.declutterMode;
-    }
-
-    /**
-     * Clones the style.
-     * @return {ImageStyle} The cloned style.
-     * @api
-     */
-    clone() {
-      const scale = this.getScale();
-      return new ImageStyle({
-        opacity: this.getOpacity(),
-        scale: Array.isArray(scale) ? scale.slice() : scale,
-        rotation: this.getRotation(),
-        rotateWithView: this.getRotateWithView(),
-        displacement: this.getDisplacement().slice(),
-        declutterMode: this.getDeclutterMode(),
-      });
-    }
-
-    /**
-     * Get the symbolizer opacity.
-     * @return {number} Opacity.
-     * @api
-     */
-    getOpacity() {
-      return this.opacity_;
-    }
-
-    /**
-     * Determine whether the symbolizer rotates with the map.
-     * @return {boolean} Rotate with map.
-     * @api
-     */
-    getRotateWithView() {
-      return this.rotateWithView_;
-    }
-
-    /**
-     * Get the symoblizer rotation.
-     * @return {number} Rotation.
-     * @api
-     */
-    getRotation() {
-      return this.rotation_;
-    }
-
-    /**
-     * Get the symbolizer scale.
-     * @return {number|import("../size.js").Size} Scale.
-     * @api
-     */
-    getScale() {
-      return this.scale_;
-    }
-
-    /**
-     * Get the symbolizer scale array.
-     * @return {import("../size.js").Size} Scale array.
-     */
-    getScaleArray() {
-      return this.scaleArray_;
-    }
-
-    /**
-     * Get the displacement of the shape
-     * @return {Array<number>} Shape's center displacement
-     * @api
-     */
-    getDisplacement() {
-      return this.displacement_;
-    }
-
-    /**
-     * Get the declutter mode of the shape
-     * @return {import("./Style.js").DeclutterMode|undefined} Shape's declutter mode
-     * @api
-     */
-    getDeclutterMode() {
-      return this.declutterMode_;
-    }
-
-    /**
-     * Get the anchor point in pixels. The anchor determines the center point for the
-     * symbolizer.
-     * @abstract
-     * @return {Array<number>|null} Anchor.
-     */
-    getAnchor() {
-      return abstract();
-    }
-
-    /**
-     * Get the image element for the symbolizer.
-     * @abstract
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {import('../DataTile.js').ImageLike} Image element.
-     */
-    getImage(pixelRatio) {
-      return abstract();
-    }
-
-    /**
-     * @abstract
-     * @return {import('../DataTile.js').ImageLike} Image element.
-     */
-    getHitDetectionImage() {
-      return abstract();
-    }
-
-    /**
-     * Get the image pixel ratio.
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {number} Pixel ratio.
-     */
-    getPixelRatio(pixelRatio) {
-      return 1;
-    }
-
-    /**
-     * @abstract
-     * @return {import("../ImageState.js").default} Image state.
-     */
-    getImageState() {
-      return abstract();
-    }
-
-    /**
-     * @abstract
-     * @return {import("../size.js").Size|null} Image size.
-     */
-    getImageSize() {
-      return abstract();
-    }
-
-    /**
-     * Get the origin of the symbolizer.
-     * @abstract
-     * @return {Array<number>|null} Origin.
-     */
-    getOrigin() {
-      return abstract();
-    }
-
-    /**
-     * Get the size of the symbolizer (in pixels).
-     * @abstract
-     * @return {import("../size.js").Size|null} Size.
-     */
-    getSize() {
-      return abstract();
-    }
-
-    /**
-     * Set the displacement.
-     *
-     * @param {Array<number>} displacement Displacement.
-     * @api
-     */
-    setDisplacement(displacement) {
-      this.displacement_ = displacement;
-    }
-
-    /**
-     * Set the opacity.
-     *
-     * @param {number} opacity Opacity.
-     * @api
-     */
-    setOpacity(opacity) {
-      this.opacity_ = opacity;
-    }
-
-    /**
-     * Set whether to rotate the style with the view.
-     *
-     * @param {boolean} rotateWithView Rotate with map.
-     * @api
-     */
-    setRotateWithView(rotateWithView) {
-      this.rotateWithView_ = rotateWithView;
-    }
-
-    /**
-     * Set the rotation.
-     *
-     * @param {number} rotation Rotation.
-     * @api
-     */
-    setRotation(rotation) {
-      this.rotation_ = rotation;
-    }
-
-    /**
-     * Set the scale.
-     *
-     * @param {number|import("../size.js").Size} scale Scale.
-     * @api
-     */
-    setScale(scale) {
-      this.scale_ = scale;
-      this.scaleArray_ = toSize(scale);
-    }
-
-    /**
-     * @abstract
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     */
-    listenImageChange(listener) {
-      abstract();
-    }
-
-    /**
-     * Load not yet loaded URI.
-     * @abstract
-     */
-    load() {
-      abstract();
-    }
-
-    /**
-     * @abstract
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     */
-    unlistenImageChange(listener) {
-      abstract();
-    }
-
-    /**
-     * @return {Promise<void>} `false` or Promise that resolves when the style is ready to use.
-     */
-    ready() {
-      return Promise.resolve();
-    }
-  }
-
-  /**
-   * @module ol/style/RegularShape
-   */
-
-
-  /**
-   * Specify radius for regular polygons, or both radius and radius2 for stars.
-   * @typedef {Object} Options
-   * @property {import("./Fill.js").default} [fill] Fill style.
-   * @property {number} points Number of points for stars and regular polygons. In case of a polygon, the number of points
-   * is the number of sides.
-   * @property {number} radius Radius of a regular polygon.
-   * @property {number} [radius2] Second radius to make a star instead of a regular polygon.
-   * @property {number} [angle=0] Shape's angle in radians. A value of 0 will have one of the shape's points facing up.
-   * @property {Array<number>} [displacement=[0, 0]] Displacement of the shape in pixels.
-   * Positive values will shift the shape right and up.
-   * @property {import("./Stroke.js").default} [stroke] Stroke style.
-   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
-   * @property {boolean} [rotateWithView=false] Whether to rotate the shape with the view.
-   * @property {number|import("../size.js").Size} [scale=1] Scale. Unless two dimensional scaling is required a better
-   * result may be obtained with appropriate settings for `radius` and `radius2`.
-   * @property {import('./Style.js').DeclutterMode} [declutterMode] Declutter mode.
-   */
-
-  /**
-   * @typedef {Object} RenderOptions
-   * @property {import("../colorlike.js").ColorLike|null|undefined} strokeStyle StrokeStyle.
-   * @property {number} strokeWidth StrokeWidth.
-   * @property {number} size Size.
-   * @property {CanvasLineCap} lineCap LineCap.
-   * @property {Array<number>|null} lineDash LineDash.
-   * @property {number} lineDashOffset LineDashOffset.
-   * @property {CanvasLineJoin} lineJoin LineJoin.
-   * @property {number} miterLimit MiterLimit.
-   */
-
-  /**
-   * @classdesc
-   * Set regular shape style for vector features. The resulting shape will be
-   * a regular polygon when `radius` is provided, or a star when both `radius` and
-   * `radius2` are provided.
-   * @api
-   */
-  class RegularShape extends ImageStyle {
-    /**
-     * @param {Options} options Options.
-     */
-    constructor(options) {
-      super({
-        opacity: 1,
-        rotateWithView:
-          options.rotateWithView !== undefined ? options.rotateWithView : false,
-        rotation: options.rotation !== undefined ? options.rotation : 0,
-        scale: options.scale !== undefined ? options.scale : 1,
-        displacement:
-          options.displacement !== undefined ? options.displacement : [0, 0],
-        declutterMode: options.declutterMode,
-      });
-
-      /**
-       * @private
-       * @type {HTMLCanvasElement|OffscreenCanvas|null}
-       */
-      this.hitDetectionCanvas_ = null;
-
-      /**
-       * @private
-       * @type {import("./Fill.js").default|null}
-       */
-      this.fill_ = options.fill !== undefined ? options.fill : null;
-
-      /**
-       * @private
-       * @type {Array<number>}
-       */
-      this.origin_ = [0, 0];
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.points_ = options.points;
-
-      /**
-       * @protected
-       * @type {number}
-       */
-      this.radius = options.radius;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.radius2_ = options.radius2;
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.angle_ = options.angle !== undefined ? options.angle : 0;
-
-      /**
-       * @private
-       * @type {import("./Stroke.js").default|null}
-       */
-      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
-
-      /**
-       * @private
-       * @type {import("../size.js").Size}
-       */
-      this.size_;
-
-      /**
-       * @private
-       * @type {RenderOptions}
-       */
-      this.renderOptions_;
-
-      /**
-       * @private
-       */
-      this.imageState_ =
-        this.fill_ && this.fill_.loading()
-          ? ImageState.LOADING
-          : ImageState.LOADED;
-      if (this.imageState_ === ImageState.LOADING) {
-        this.ready().then(() => (this.imageState_ = ImageState.LOADED));
-      }
-      this.render();
-    }
-
-    /**
-     * Clones the style.
-     * @return {RegularShape} The cloned style.
-     * @api
-     * @override
-     */
-    clone() {
-      const scale = this.getScale();
-      const style = new RegularShape({
-        fill: this.getFill()?.clone(),
-        points: this.getPoints(),
-        radius: this.getRadius(),
-        radius2: this.getRadius2(),
-        angle: this.getAngle(),
-        stroke: this.getStroke()?.clone(),
-        rotation: this.getRotation(),
-        rotateWithView: this.getRotateWithView(),
-        scale: Array.isArray(scale) ? scale.slice() : scale,
-        displacement: this.getDisplacement().slice(),
-        declutterMode: this.getDeclutterMode(),
-      });
-      style.setOpacity(this.getOpacity());
-      return style;
-    }
-
-    /**
-     * Get the anchor point in pixels. The anchor determines the center point for the
-     * symbolizer.
-     * @return {Array<number>} Anchor.
-     * @api
-     * @override
-     */
-    getAnchor() {
-      const size = this.size_;
-      const displacement = this.getDisplacement();
-      const scale = this.getScaleArray();
-      // anchor is scaled by renderer but displacement should not be scaled
-      // so divide by scale here
-      return [
-        size[0] / 2 - displacement[0] / scale[0],
-        size[1] / 2 + displacement[1] / scale[1],
-      ];
-    }
-
-    /**
-     * Get the angle used in generating the shape.
-     * @return {number} Shape's rotation in radians.
-     * @api
-     */
-    getAngle() {
-      return this.angle_;
-    }
-
-    /**
-     * Get the fill style for the shape.
-     * @return {import("./Fill.js").default|null} Fill style.
-     * @api
-     */
-    getFill() {
-      return this.fill_;
-    }
-
-    /**
-     * Set the fill style.
-     * @param {import("./Fill.js").default|null} fill Fill style.
-     * @api
-     */
-    setFill(fill) {
-      this.fill_ = fill;
-      this.render();
-    }
-
-    /**
-     * @return {HTMLCanvasElement|OffscreenCanvas} Image element.
-     * @override
-     */
-    getHitDetectionImage() {
-      if (!this.hitDetectionCanvas_) {
-        this.hitDetectionCanvas_ = this.createHitDetectionCanvas_(
-          this.renderOptions_,
-        );
-      }
-      return this.hitDetectionCanvas_;
-    }
-
-    /**
-     * Get the image icon.
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {HTMLCanvasElement|OffscreenCanvas} Image or Canvas element.
-     * @api
-     * @override
-     */
-    getImage(pixelRatio) {
-      const fillKey = this.fill_?.getKey();
-      const cacheKey =
-        `${pixelRatio},${this.angle_},${this.radius},${this.radius2_},${this.points_},${fillKey}` +
-        Object.values(this.renderOptions_).join(',');
-      let image = /** @type {HTMLCanvasElement|OffscreenCanvas} */ (
-        shared.get(cacheKey, null)?.getImage(1)
-      );
-      if (!image) {
-        const renderOptions = this.renderOptions_;
-        const size = Math.ceil(renderOptions.size * pixelRatio);
-        const context = createCanvasContext2D(size, size);
-        this.draw_(renderOptions, context, pixelRatio);
-
-        image = context.canvas;
-        const iconImage = new IconImage(
-          image,
-          undefined,
-          {},
-          ImageState.LOADED,
-          null,
-        );
-        shared.set(cacheKey, null, iconImage);
-        // Update the image in place to an ImageBitmap for better performance and lower memory usage
-        createImageBitmap(image).then((imageBitmap) => {
-          iconImage.setImage(imageBitmap);
-        });
-      }
-      return image;
-    }
-
-    /**
-     * Get the image pixel ratio.
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {number} Pixel ratio.
-     * @override
-     */
-    getPixelRatio(pixelRatio) {
-      return pixelRatio;
-    }
-
-    /**
-     * @return {import("../size.js").Size} Image size.
-     * @override
-     */
-    getImageSize() {
-      return this.size_;
-    }
-
-    /**
-     * @return {import("../ImageState.js").default} Image state.
-     * @override
-     */
-    getImageState() {
-      return this.imageState_;
-    }
-
-    /**
-     * Get the origin of the symbolizer.
-     * @return {Array<number>} Origin.
-     * @api
-     * @override
-     */
-    getOrigin() {
-      return this.origin_;
-    }
-
-    /**
-     * Get the number of points for generating the shape.
-     * @return {number} Number of points for stars and regular polygons.
-     * @api
-     */
-    getPoints() {
-      return this.points_;
-    }
-
-    /**
-     * Get the (primary) radius for the shape.
-     * @return {number} Radius.
-     * @api
-     */
-    getRadius() {
-      return this.radius;
-    }
-
-    /**
-     * Set the (primary) radius for the shape.
-     * @param {number} radius Radius.
-     * @api
-     */
-    setRadius(radius) {
-      if (this.radius === radius) {
-        return;
-      }
-      this.radius = radius;
-      this.render();
-    }
-
-    /**
-     * Get the secondary radius for the shape.
-     * @return {number|undefined} Radius2.
-     * @api
-     */
-    getRadius2() {
-      return this.radius2_;
-    }
-
-    /**
-     * Set the secondary radius for the shape.
-     * @param {number|undefined} radius2 Radius2.
-     * @api
-     */
-    setRadius2(radius2) {
-      if (this.radius2_ === radius2) {
-        return;
-      }
-      this.radius2_ = radius2;
-      this.render();
-    }
-
-    /**
-     * Get the size of the symbolizer (in pixels).
-     * @return {import("../size.js").Size} Size.
-     * @api
-     * @override
-     */
-    getSize() {
-      return this.size_;
-    }
-
-    /**
-     * Get the stroke style for the shape.
-     * @return {import("./Stroke.js").default|null} Stroke style.
-     * @api
-     */
-    getStroke() {
-      return this.stroke_;
-    }
-
-    /**
-     * Set the stroke style.
-     * @param {import("./Stroke.js").default|null} stroke Stroke style.
-     * @api
-     */
-    setStroke(stroke) {
-      this.stroke_ = stroke;
-      this.render();
-    }
-
-    /**
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     * @override
-     */
-    listenImageChange(listener) {}
-
-    /**
-     * Load not yet loaded URI.
-     * @override
-     */
-    load() {}
-
-    /**
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     * @override
-     */
-    unlistenImageChange(listener) {}
-
-    /**
-     * Calculate additional canvas size needed for the miter.
-     * @param {string} lineJoin Line join
-     * @param {number} strokeWidth Stroke width
-     * @param {number} miterLimit Miter limit
-     * @return {number} Additional canvas size needed
-     * @private
-     */
-    calculateLineJoinSize_(lineJoin, strokeWidth, miterLimit) {
-      if (
-        strokeWidth === 0 ||
-        this.points_ === Infinity ||
-        (lineJoin !== 'bevel' && lineJoin !== 'miter')
-      ) {
-        return strokeWidth;
-      }
-      // m  | ^
-      // i  | |\                  .
-      // t >|  #\
-      // e  | |\ \              .
-      // r      \s\
-      //      |  \t\          .                 .
-      //          \r\                      .   .
-      //      |    \o\      .          .  . . .
-      //          e \k\            .  .    . .
-      //      |      \e\  .    .  .       . .
-      //       d      \ \  .  .          . .
-      //      | _ _a_ _\#  .            . .
-      //   r1          / `             . .
-      //      |                       . .
-      //       b     /               . .
-      //      |                     . .
-      //           / r2            . .
-      //      |                        .   .
-      //         /                           .   .
-      //      |α                                   .   .
-      //       /                                         .   .
-      //      ° center
-      let r1 = this.radius;
-      let r2 = this.radius2_ === undefined ? r1 : this.radius2_;
-      if (r1 < r2) {
-        const tmp = r1;
-        r1 = r2;
-        r2 = tmp;
-      }
-      const points =
-        this.radius2_ === undefined ? this.points_ : this.points_ * 2;
-      const alpha = (2 * Math.PI) / points;
-      const a = r2 * Math.sin(alpha);
-      const b = Math.sqrt(r2 * r2 - a * a);
-      const d = r1 - b;
-      const e = Math.sqrt(a * a + d * d);
-      const miterRatio = e / a;
-      if (lineJoin === 'miter' && miterRatio <= miterLimit) {
-        return miterRatio * strokeWidth;
-      }
-      // Calculate the distance from center to the stroke corner where
-      // it was cut short because of the miter limit.
-      //              l
-      //        ----+---- <= distance from center to here is maxr
-      //       /####|k ##\
-      //      /#####^#####\
-      //     /#### /+\# s #\
-      //    /### h/+++\# t #\
-      //   /### t/+++++\# r #\
-      //  /### a/+++++++\# o #\
-      // /### p/++ fill +\# k #\
-      ///#### /+++++^+++++\# e #\
-      //#####/+++++/+\+++++\#####\
-      const k = strokeWidth / 2 / miterRatio;
-      const l = (strokeWidth / 2) * (d / e);
-      const maxr = Math.sqrt((r1 + k) * (r1 + k) + l * l);
-      const bevelAdd = maxr - r1;
-      if (this.radius2_ === undefined || lineJoin === 'bevel') {
-        return bevelAdd * 2;
-      }
-      // If outer miter is over the miter limit the inner miter may reach through the
-      // center and be longer than the bevel, same calculation as above but swap r1 / r2.
-      const aa = r1 * Math.sin(alpha);
-      const bb = Math.sqrt(r1 * r1 - aa * aa);
-      const dd = r2 - bb;
-      const ee = Math.sqrt(aa * aa + dd * dd);
-      const innerMiterRatio = ee / aa;
-      if (innerMiterRatio <= miterLimit) {
-        const innerLength = (innerMiterRatio * strokeWidth) / 2 - r2 - r1;
-        return 2 * Math.max(bevelAdd, innerLength);
-      }
-      return bevelAdd * 2;
-    }
-
-    /**
-     * @return {RenderOptions}  The render options
-     * @protected
-     */
-    createRenderOptions() {
-      let lineCap = defaultLineCap;
-      let lineJoin = defaultLineJoin;
-      let miterLimit = 0;
-      let lineDash = null;
-      let lineDashOffset = 0;
-      let strokeStyle;
-      let strokeWidth = 0;
-
-      if (this.stroke_) {
-        strokeStyle = asColorLike(this.stroke_.getColor() ?? defaultStrokeStyle);
-        strokeWidth = this.stroke_.getWidth() ?? defaultLineWidth;
-        lineDash = this.stroke_.getLineDash();
-        lineDashOffset = this.stroke_.getLineDashOffset() ?? 0;
-        lineJoin = this.stroke_.getLineJoin() ?? defaultLineJoin;
-        lineCap = this.stroke_.getLineCap() ?? defaultLineCap;
-        miterLimit = this.stroke_.getMiterLimit() ?? defaultMiterLimit;
-      }
-
-      const add = this.calculateLineJoinSize_(lineJoin, strokeWidth, miterLimit);
-      const maxRadius = Math.max(this.radius, this.radius2_ || 0);
-      const size = Math.ceil(2 * maxRadius + add);
-
-      return {
-        strokeStyle: strokeStyle,
-        strokeWidth: strokeWidth,
-        size: size,
-        lineCap: lineCap,
-        lineDash: lineDash,
-        lineDashOffset: lineDashOffset,
-        lineJoin: lineJoin,
-        miterLimit: miterLimit,
-      };
-    }
-
-    /**
-     * @protected
-     */
-    render() {
-      this.renderOptions_ = this.createRenderOptions();
-      const size = this.renderOptions_.size;
-      this.hitDetectionCanvas_ = null;
-      this.size_ = [size, size];
-    }
-
-    /**
-     * @private
-     * @param {RenderOptions} renderOptions Render options.
-     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The rendering context.
-     * @param {number} pixelRatio The pixel ratio.
-     */
-    draw_(renderOptions, context, pixelRatio) {
-      context.scale(pixelRatio, pixelRatio);
-      // set origin to canvas center
-      context.translate(renderOptions.size / 2, renderOptions.size / 2);
-
-      this.createPath_(context);
-
-      if (this.fill_) {
-        let color = this.fill_.getColor();
-        if (color === null) {
-          color = defaultFillStyle;
-        }
-        context.fillStyle = /** @type {string|CanvasGradient|CanvasPattern} */ (
-          asColorLike(color)
-        );
-        context.fill();
-      }
-      if (renderOptions.strokeStyle) {
-        context.strokeStyle = renderOptions.strokeStyle;
-        context.lineWidth = renderOptions.strokeWidth;
-        if (renderOptions.lineDash) {
-          context.setLineDash(renderOptions.lineDash);
-          context.lineDashOffset = renderOptions.lineDashOffset;
-        }
-        context.lineCap = renderOptions.lineCap;
-        context.lineJoin = renderOptions.lineJoin;
-        context.miterLimit = renderOptions.miterLimit;
-        context.stroke();
-      }
-    }
-
-    /**
-     * @private
-     * @param {RenderOptions} renderOptions Render options.
-     * @return {HTMLCanvasElement|OffscreenCanvas} Canvas containing the icon
-     */
-    createHitDetectionCanvas_(renderOptions) {
-      let context;
-      if (this.fill_) {
-        let color = this.fill_.getColor();
-
-        // determine if fill is transparent (or pattern or gradient)
-        let opacity = 0;
-        if (typeof color === 'string') {
-          color = asArray(color);
-        }
-        if (color === null) {
-          opacity = 1;
-        } else if (Array.isArray(color)) {
-          opacity = color.length === 4 ? color[3] : 1;
-        }
-        if (opacity === 0) {
-          // if a transparent fill style is set, create an extra hit-detection image
-          // with a default fill style
-          context = createCanvasContext2D(renderOptions.size, renderOptions.size);
-          this.drawHitDetectionCanvas_(renderOptions, context);
-        }
-      }
-      return context ? context.canvas : this.getImage(1);
-    }
-
-    /**
-     * @private
-     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The context to draw in.
-     */
-    createPath_(context) {
-      let points = this.points_;
-      const radius = this.radius;
-      if (points === Infinity) {
-        context.arc(0, 0, radius, 0, 2 * Math.PI);
-      } else {
-        const radius2 = this.radius2_ === undefined ? radius : this.radius2_;
-        if (this.radius2_ !== undefined) {
-          points *= 2;
-        }
-        const startAngle = this.angle_ - Math.PI / 2;
-        const step = (2 * Math.PI) / points;
-        for (let i = 0; i < points; i++) {
-          const angle0 = startAngle + i * step;
-          const radiusC = i % 2 === 0 ? radius : radius2;
-          context.lineTo(radiusC * Math.cos(angle0), radiusC * Math.sin(angle0));
-        }
-        context.closePath();
-      }
-    }
-
-    /**
-     * @private
-     * @param {RenderOptions} renderOptions Render options.
-     * @param {CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D} context The context.
-     */
-    drawHitDetectionCanvas_(renderOptions, context) {
-      // set origin to canvas center
-      context.translate(renderOptions.size / 2, renderOptions.size / 2);
-
-      this.createPath_(context);
-
-      context.fillStyle = defaultFillStyle;
-      context.fill();
-      if (renderOptions.strokeStyle) {
-        context.strokeStyle = renderOptions.strokeStyle;
-        context.lineWidth = renderOptions.strokeWidth;
-        if (renderOptions.lineDash) {
-          context.setLineDash(renderOptions.lineDash);
-          context.lineDashOffset = renderOptions.lineDashOffset;
-        }
-        context.lineJoin = renderOptions.lineJoin;
-        context.miterLimit = renderOptions.miterLimit;
-        context.stroke();
-      }
-    }
-
-    /**
-     * @override
-     */
-    ready() {
-      return this.fill_ ? this.fill_.ready() : Promise.resolve();
-    }
-  }
-
-  /**
-   * @module ol/style/Circle
-   */
-
-
-  /**
-   * @typedef {Object} Options
-   * @property {import("./Fill.js").default} [fill] Fill style.
-   * @property {number} radius Circle radius.
-   * @property {import("./Stroke.js").default} [stroke] Stroke style.
-   * @property {Array<number>} [displacement=[0,0]] displacement
-   * @property {number|import("../size.js").Size} [scale=1] Scale. A two dimensional scale will produce an ellipse.
-   * Unless two dimensional scaling is required a better result may be obtained with an appropriate setting for `radius`.
-   * @property {number} [rotation=0] Rotation in radians
-   * (positive rotation clockwise, meaningful only when used in conjunction with a two dimensional scale).
-   * @property {boolean} [rotateWithView=false] Whether to rotate the shape with the view
-   * (meaningful only when used in conjunction with a two dimensional scale).
-   * @property {import('./Style.js').DeclutterMode} [declutterMode] Declutter mode
-   */
-
-  /**
-   * @classdesc
-   * Set circle style for vector features.
-   * @api
-   */
-  class CircleStyle extends RegularShape {
-    /**
-     * @param {Options} [options] Options.
-     */
-    constructor(options) {
-      options = options ? options : {radius: 5};
-
-      super({
-        points: Infinity,
-        fill: options.fill,
-        radius: options.radius,
-        stroke: options.stroke,
-        scale: options.scale !== undefined ? options.scale : 1,
-        rotation: options.rotation !== undefined ? options.rotation : 0,
-        rotateWithView:
-          options.rotateWithView !== undefined ? options.rotateWithView : false,
-        displacement:
-          options.displacement !== undefined ? options.displacement : [0, 0],
-        declutterMode: options.declutterMode,
-      });
-    }
-
-    /**
-     * Clones the style.
-     * @return {CircleStyle} The cloned style.
-     * @api
-     * @override
-     */
-    clone() {
-      const scale = this.getScale();
-      const style = new CircleStyle({
-        fill: this.getFill()?.clone(),
-        stroke: this.getStroke()?.clone(),
-        radius: this.getRadius(),
-        scale: Array.isArray(scale) ? scale.slice() : scale,
-        rotation: this.getRotation(),
-        rotateWithView: this.getRotateWithView(),
-        displacement: this.getDisplacement().slice(),
-        declutterMode: this.getDeclutterMode(),
-      });
-      style.setOpacity(this.getOpacity());
-      return style;
-    }
-  }
-
-  /**
-   * @module ol/style/Style
-   */
-
-
-  /**
-   * Defines how symbols and text are decluttered on layers ith `declutter` set to `true`
-   * **declutter**: Overlapping symbols and text are decluttered.
-   * **obstacle**: Symbols and text are rendered, but serve as obstacle for subsequent attempts
-   *   to place a symbol or text at the same location.
-   * **none**: No decluttering is done.
-   *
-   * @typedef {"declutter"|"obstacle"|"none"} DeclutterMode
-   */
-
-  /**
-   * A function that takes a {@link module:ol/Feature~Feature} and a `{number}`
-   * representing the view's resolution. The function should return a
-   * {@link module:ol/style/Style~Style} or an array of them. This way e.g. a
-   * vector layer can be styled. If the function returns `undefined`, the
-   * feature will not be rendered.
-   *
-   * @typedef {function(import("../Feature.js").FeatureLike, number):(Style|Array<Style>|void)} StyleFunction
-   */
-
-  /**
-   * A {@link Style}, an array of {@link Style}, or a {@link StyleFunction}.
-   * @typedef {Style|Array<Style>|StyleFunction} StyleLike
-   */
-
-  /**
-   * A function that takes a {@link module:ol/Feature~Feature} as argument and returns an
-   * {@link module:ol/geom/Geometry~Geometry} that will be rendered and styled for the feature.
-   *
-   * @typedef {function(import("../Feature.js").FeatureLike):
-   *     (import("../geom/Geometry.js").default|import("../render/Feature.js").default|undefined)} GeometryFunction
-   */
-
-  /**
-   * Custom renderer function. Takes two arguments:
-   *
-   * 1. The pixel coordinates of the geometry in GeoJSON notation.
-   * 2. The {@link module:ol/render~State} of the layer renderer.
-   *
-   * @typedef {function((import("../coordinate.js").Coordinate|Array<import("../coordinate.js").Coordinate>|Array<Array<import("../coordinate.js").Coordinate>>|Array<Array<Array<import("../coordinate.js").Coordinate>>>),import("../render.js").State): void} RenderFunction
-   */
-
-  /**
-   * @typedef {Object} Options
-   * @property {string|import("../geom/Geometry.js").default|GeometryFunction} [geometry] Feature property or geometry
-   * or function returning a geometry to render for this style.
-   * @property {import("./Fill.js").default} [fill] Fill style.
-   * @property {import("./Image.js").default} [image] Image style.
-   * @property {RenderFunction} [renderer] Custom renderer. When configured, `fill`, `stroke` and `image` will be
-   * ignored, and the provided function will be called with each render frame for each geometry.
-   * @property {RenderFunction} [hitDetectionRenderer] Custom renderer for hit detection. If provided will be used
-   * in hit detection rendering.
-   * @property {import("./Stroke.js").default} [stroke] Stroke style.
-   * @property {import("./Text.js").default} [text] Text style.
-   * @property {number} [zIndex] Z index.
-   */
-
-  /**
-   * @classdesc
-   * Container for vector feature rendering styles. Any changes made to the style
-   * or its children through `set*()` methods will not take effect until the
-   * feature or layer that uses the style is re-rendered.
-   *
-   * ## Feature styles
-   *
-   * If no style is defined, the following default style is used:
-   * ```js
-   *  import {Circle, Fill, Stroke, Style} from 'ol/style.js';
-   *
-   *  const fill = new Fill({
-   *    color: 'rgba(255,255,255,0.4)',
-   *  });
-   *  const stroke = new Stroke({
-   *    color: '#3399CC',
-   *    width: 1.25,
-   *  });
-   *  const styles = [
-   *    new Style({
-   *      image: new Circle({
-   *        fill: fill,
-   *        stroke: stroke,
-   *        radius: 5,
-   *      }),
-   *      fill: fill,
-   *      stroke: stroke,
-   *    }),
-   *  ];
-   * ```
-   *
-   * A separate editing style has the following defaults:
-   * ```js
-   *  import {Circle, Fill, Stroke, Style} from 'ol/style.js';
-   *
-   *  const styles = {};
-   *  const white = [255, 255, 255, 1];
-   *  const blue = [0, 153, 255, 1];
-   *  const width = 3;
-   *  styles['Polygon'] = [
-   *    new Style({
-   *      fill: new Fill({
-   *        color: [255, 255, 255, 0.5],
-   *      }),
-   *    }),
-   *  ];
-   *  styles['MultiPolygon'] =
-   *      styles['Polygon'];
-   *  styles['LineString'] = [
-   *    new Style({
-   *      stroke: new Stroke({
-   *        color: white,
-   *        width: width + 2,
-   *      }),
-   *    }),
-   *    new Style({
-   *      stroke: new Stroke({
-   *        color: blue,
-   *        width: width,
-   *      }),
-   *    }),
-   *  ];
-   *  styles['MultiLineString'] = styles['LineString'];
-   *
-   *  styles['Circle'] = styles['Polygon'].concat(
-   *    styles['LineString']
-   *  );
-   *
-   *  styles['Point'] = [
-   *    new Style({
-   *      image: new Circle({
-   *        radius: width * 2,
-   *        fill: new Fill({
-   *          color: blue,
-   *        }),
-   *        stroke: new Stroke({
-   *          color: white,
-   *          width: width / 2,
-   *        }),
-   *      }),
-   *      zIndex: Infinity,
-   *    }),
-   *  ];
-   *  styles['MultiPoint'] =
-   *      styles['Point'];
-   *  styles['GeometryCollection'] =
-   *      styles['Polygon'].concat(
-   *          styles['LineString'],
-   *          styles['Point']
-   *      );
-   * ```
-   *
-   * @api
-   */
-  class Style {
-    /**
-     * @param {Options} [options] Style options.
-     */
-    constructor(options) {
-      options = options || {};
-
-      /**
-       * @private
-       * @type {string|import("../geom/Geometry.js").default|GeometryFunction|null}
-       */
-      this.geometry_ = null;
-
-      /**
-       * @private
-       * @type {!GeometryFunction}
-       */
-      this.geometryFunction_ = defaultGeometryFunction;
-
-      if (options.geometry !== undefined) {
-        this.setGeometry(options.geometry);
-      }
-
-      /**
-       * @private
-       * @type {import("./Fill.js").default|null}
-       */
-      this.fill_ = options.fill !== undefined ? options.fill : null;
-
-      /**
-       * @private
-       * @type {import("./Image.js").default|null}
-       */
-      this.image_ = options.image !== undefined ? options.image : null;
-
-      /**
-       * @private
-       * @type {RenderFunction|null}
-       */
-      this.renderer_ = options.renderer !== undefined ? options.renderer : null;
-
-      /**
-       * @private
-       * @type {RenderFunction|null}
-       */
-      this.hitDetectionRenderer_ =
-        options.hitDetectionRenderer !== undefined
-          ? options.hitDetectionRenderer
-          : null;
-
-      /**
-       * @private
-       * @type {import("./Stroke.js").default|null}
-       */
-      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
-
-      /**
-       * @private
-       * @type {import("./Text.js").default|null}
-       */
-      this.text_ = options.text !== undefined ? options.text : null;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.zIndex_ = options.zIndex;
-    }
-
-    /**
-     * Clones the style.
-     * @return {Style} The cloned style.
-     * @api
-     */
-    clone() {
-      let geometry = this.getGeometry();
-      if (geometry && typeof geometry === 'object') {
-        geometry = /** @type {import("../geom/Geometry.js").default} */ (
-          geometry
-        ).clone();
-      }
-      return new Style({
-        geometry: geometry ?? undefined,
-        fill: this.getFill()?.clone(),
-        image: this.getImage()?.clone(),
-        renderer: this.getRenderer() ?? undefined,
-        stroke: this.getStroke()?.clone(),
-        text: this.getText()?.clone(),
-        zIndex: this.getZIndex(),
-      });
-    }
-
-    /**
-     * Get the custom renderer function that was configured with
-     * {@link #setRenderer} or the `renderer` constructor option.
-     * @return {RenderFunction|null} Custom renderer function.
-     * @api
-     */
-    getRenderer() {
-      return this.renderer_;
-    }
-
-    /**
-     * Sets a custom renderer function for this style. When set, `fill`, `stroke`
-     * and `image` options of the style will be ignored.
-     * @param {RenderFunction|null} renderer Custom renderer function.
-     * @api
-     */
-    setRenderer(renderer) {
-      this.renderer_ = renderer;
-    }
-
-    /**
-     * Sets a custom renderer function for this style used
-     * in hit detection.
-     * @param {RenderFunction|null} renderer Custom renderer function.
-     * @api
-     */
-    setHitDetectionRenderer(renderer) {
-      this.hitDetectionRenderer_ = renderer;
-    }
-
-    /**
-     * Get the custom renderer function that was configured with
-     * {@link #setHitDetectionRenderer} or the `hitDetectionRenderer` constructor option.
-     * @return {RenderFunction|null} Custom renderer function.
-     * @api
-     */
-    getHitDetectionRenderer() {
-      return this.hitDetectionRenderer_;
-    }
-
-    /**
-     * Get the geometry to be rendered.
-     * @return {string|import("../geom/Geometry.js").default|GeometryFunction|null}
-     * Feature property or geometry or function that returns the geometry that will
-     * be rendered with this style.
-     * @api
-     */
-    getGeometry() {
-      return this.geometry_;
-    }
-
-    /**
-     * Get the function used to generate a geometry for rendering.
-     * @return {!GeometryFunction} Function that is called with a feature
-     * and returns the geometry to render instead of the feature's geometry.
-     * @api
-     */
-    getGeometryFunction() {
-      return this.geometryFunction_;
-    }
-
-    /**
-     * Get the fill style.
-     * @return {import("./Fill.js").default|null} Fill style.
-     * @api
-     */
-    getFill() {
-      return this.fill_;
-    }
-
-    /**
-     * Set the fill style.
-     * @param {import("./Fill.js").default|null} fill Fill style.
-     * @api
-     */
-    setFill(fill) {
-      this.fill_ = fill;
-    }
-
-    /**
-     * Get the image style.
-     * @return {import("./Image.js").default|null} Image style.
-     * @api
-     */
-    getImage() {
-      return this.image_;
-    }
-
-    /**
-     * Set the image style.
-     * @param {import("./Image.js").default} image Image style.
-     * @api
-     */
-    setImage(image) {
-      this.image_ = image;
-    }
-
-    /**
-     * Get the stroke style.
-     * @return {import("./Stroke.js").default|null} Stroke style.
-     * @api
-     */
-    getStroke() {
-      return this.stroke_;
-    }
-
-    /**
-     * Set the stroke style.
-     * @param {import("./Stroke.js").default|null} stroke Stroke style.
-     * @api
-     */
-    setStroke(stroke) {
-      this.stroke_ = stroke;
-    }
-
-    /**
-     * Get the text style.
-     * @return {import("./Text.js").default|null} Text style.
-     * @api
-     */
-    getText() {
-      return this.text_;
-    }
-
-    /**
-     * Set the text style.
-     * @param {import("./Text.js").default|null} text Text style.
-     * @api
-     */
-    setText(text) {
-      this.text_ = text;
-    }
-
-    /**
-     * Get the z-index for the style.
-     * @return {number|undefined} ZIndex.
-     * @api
-     */
-    getZIndex() {
-      return this.zIndex_;
-    }
-
-    /**
-     * Set a geometry that is rendered instead of the feature's geometry.
-     *
-     * @param {string|import("../geom/Geometry.js").default|GeometryFunction|null} geometry
-     *     Feature property or geometry or function returning a geometry to render
-     *     for this style.
-     * @api
-     */
-    setGeometry(geometry) {
-      if (typeof geometry === 'function') {
-        this.geometryFunction_ = geometry;
-      } else if (typeof geometry === 'string') {
-        this.geometryFunction_ = function (feature) {
-          return /** @type {import("../geom/Geometry.js").default} */ (
-            feature.get(geometry)
-          );
-        };
-      } else if (!geometry) {
-        this.geometryFunction_ = defaultGeometryFunction;
-      } else if (geometry !== undefined) {
-        this.geometryFunction_ = function () {
-          return /** @type {import("../geom/Geometry.js").default} */ (geometry);
-        };
-      }
-      this.geometry_ = geometry;
-    }
-
-    /**
-     * Set the z-index.
-     *
-     * @param {number|undefined} zIndex ZIndex.
-     * @api
-     */
-    setZIndex(zIndex) {
-      this.zIndex_ = zIndex;
-    }
-  }
-
-  /**
-   * Convert the provided object into a style function.  Functions passed through
-   * unchanged.  Arrays of Style or single style objects wrapped in a
-   * new style function.
-   * @param {StyleFunction|Array<Style>|Style} obj
-   *     A style function, a single style, or an array of styles.
-   * @return {StyleFunction} A style function.
-   */
-  function toFunction(obj) {
-    let styleFunction;
-
-    if (typeof obj === 'function') {
-      styleFunction = obj;
-    } else {
-      /**
-       * @type {Array<Style>}
-       */
-      let styles;
-      if (Array.isArray(obj)) {
-        styles = obj;
-      } else {
-        assert(
-          typeof (/** @type {?} */ (obj).getZIndex) === 'function',
-          'Expected an `Style` or an array of `Style`',
-        );
-        const style = /** @type {Style} */ (obj);
-        styles = [style];
-      }
-      styleFunction = function () {
-        return styles;
-      };
-    }
-    return styleFunction;
-  }
-
-  /**
-   * @type {Array<Style>|null}
-   */
-  let defaultStyles = null;
-
-  /**
-   * @param {import("../Feature.js").FeatureLike} feature Feature.
-   * @param {number} resolution Resolution.
-   * @return {Array<Style>} Style.
-   */
-  function createDefaultStyle(feature, resolution) {
-    // We don't use an immediately-invoked function
-    // and a closure so we don't get an error at script evaluation time in
-    // browsers that do not support Canvas. (import("./Circle.js").CircleStyle does
-    // canvas.getContext('2d') at construction time, which will cause an.error
-    // in such browsers.)
-    if (!defaultStyles) {
-      const fill = new Fill({
-        color: 'rgba(255,255,255,0.4)',
-      });
-      const stroke = new Stroke({
-        color: '#3399CC',
-        width: 1.25,
-      });
-      defaultStyles = [
-        new Style({
-          image: new CircleStyle({
-            fill: fill,
-            stroke: stroke,
-            radius: 5,
-          }),
-          fill: fill,
-          stroke: stroke,
-        }),
-      ];
-    }
-    return defaultStyles;
-  }
-
-  /**
-   * Function that is called with a feature and returns its default geometry.
-   * @param {import("../Feature.js").FeatureLike} feature Feature to get the geometry for.
-   * @return {import("../geom/Geometry.js").default|import("../render/Feature.js").default|undefined} Geometry to render.
-   */
-  function defaultGeometryFunction(feature) {
-    return feature.getGeometry();
-  }
-
-  /**
-   * @module ol/style/Text
-   */
-
-  /**
-   * @typedef {'point' | 'line'} TextPlacement
-   * Default text placement is `'point'`. Note that
-   * `'line'` requires the underlying geometry to be a {@link module:ol/geom/LineString~LineString},
-   * {@link module:ol/geom/Polygon~Polygon}, {@link module:ol/geom/MultiLineString~MultiLineString} or
-   * {@link module:ol/geom/MultiPolygon~MultiPolygon}.
-   */
-
-  /**
-   * @typedef {'left' | 'center' | 'right'} TextJustify
-   */
-
-  /**
-   * The default fill color to use if no fill was set at construction time; a
-   * blackish `#333`.
-   *
-   * @const {string}
-   */
-  const DEFAULT_FILL_COLOR = '#333';
-
-  /**
-   * @typedef {Object} Options
-   * @property {string} [font] Font style as CSS `font` value, see:
-   * https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/font. Default is `'10px sans-serif'`
-   * @property {number} [maxAngle=Math.PI/4] When `placement` is set to `'line'`, allow a maximum angle between adjacent characters.
-   * The expected value is in radians, and the default is 45° (`Math.PI / 4`).
-   * @property {number} [offsetX=0] Horizontal text offset in pixels. A positive will shift the text right.
-   * @property {number} [offsetY=0] Vertical text offset in pixels. A positive will shift the text down.
-   * @property {boolean} [overflow=false] For polygon labels or when `placement` is set to `'line'`, allow text to exceed
-   * the width of the polygon at the label position or the length of the path that it follows.
-   * @property {TextPlacement} [placement='point'] Text placement.
-   * @property {number} [repeat] Repeat interval. When set, the text will be repeated at this interval, which specifies
-   * the distance between two text anchors in pixels. Only available when `placement` is set to `'line'`. Overrides 'textAlign'.
-   * @property {number|import("../size.js").Size} [scale] Scale.
-   * @property {boolean} [rotateWithView=false] Whether to rotate the text with the view.
-   * @property {boolean} [keepUpright=true] Whether the text can be rotated 180° to prevent being rendered upside down.
-   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
-   * @property {string|Array<string>} [text] Text content or rich text content. For plain text provide a string, which can
-   * contain line breaks (`\n`). For rich text provide an array of text/font tuples. A tuple consists of the text to
-   * render and the font to use (or `''` to use the text style's font). A line break has to be a separate tuple (i.e. `'\n', ''`).
-   * **Example:** `['foo', 'bold 10px sans-serif', ' bar', 'italic 10px sans-serif', ' baz', '']` will yield "**foo** *bar* baz".
-   * **Note:** Rich text is not supported for `placement: 'line'` or the immediate rendering API.
-   * @property {CanvasTextAlign} [textAlign] Text alignment. Possible values: `'left'`, `'right'`, `'center'`, `'end'` or `'start'`.
-   * Default is `'center'` for `placement: 'point'`. For `placement: 'line'`, the default is to let the renderer choose a
-   * placement where `maxAngle` is not exceeded.
-   * @property {TextJustify} [justify] Text justification within the text box.
-   * If not set, text is justified towards the `textAlign` anchor.
-   * Otherwise, use options `'left'`, `'center'`, or `'right'` to justify the text within the text box.
-   * **Note:** `justify` is ignored for immediate rendering and also for `placement: 'line'`.
-   * @property {CanvasTextBaseline} [textBaseline='middle'] Text base line. Possible values: `'bottom'`, `'top'`, `'middle'`, `'alphabetic'`,
-   * `'hanging'`, `'ideographic'`.
-   * @property {import("./Fill.js").default|null} [fill] Fill style. If none is provided, we'll use a dark fill-style (#333). Specify `null` for no fill.
-   * @property {import("./Stroke.js").default} [stroke] Stroke style.
-   * @property {import("./Fill.js").default} [backgroundFill] Fill style for the text background when `placement` is
-   * `'point'`. Default is no fill.
-   * @property {import("./Stroke.js").default} [backgroundStroke] Stroke style for the text background  when `placement`
-   * is `'point'`. Default is no stroke.
-   * @property {Array<number>} [padding=[0, 0, 0, 0]] Padding in pixels around the text for decluttering and background. The order of
-   * values in the array is `[top, right, bottom, left]`.
-   * @property {import('../style/Style.js').DeclutterMode} [declutterMode] Declutter mode: `declutter`, `obstacle`, `none`
-   */
-
-  /**
-   * @classdesc
-   * Set text style for vector features.
-   * @api
-   */
-  class Text {
-    /**
-     * @param {Options} [options] Options.
-     */
-    constructor(options) {
-      options = options || {};
-
-      /**
-       * @private
-       * @type {string|undefined}
-       */
-      this.font_ = options.font;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.rotation_ = options.rotation;
-
-      /**
-       * @private
-       * @type {boolean|undefined}
-       */
-      this.rotateWithView_ = options.rotateWithView;
-
-      /**
-       * @private
-       * @type {boolean|undefined}
-       */
-      this.keepUpright_ = options.keepUpright;
-
-      /**
-       * @private
-       * @type {number|import("../size.js").Size|undefined}
-       */
-      this.scale_ = options.scale;
-
-      /**
-       * @private
-       * @type {import("../size.js").Size}
-       */
-      this.scaleArray_ = toSize(options.scale !== undefined ? options.scale : 1);
-
-      /**
-       * @private
-       * @type {string|Array<string>|undefined}
-       */
-      this.text_ = options.text;
-
-      /**
-       * @private
-       * @type {CanvasTextAlign|undefined}
-       */
-      this.textAlign_ = options.textAlign;
-
-      /**
-       * @private
-       * @type {TextJustify|undefined}
-       */
-      this.justify_ = options.justify;
-
-      /**
-       * @private
-       * @type {number|undefined}
-       */
-      this.repeat_ = options.repeat;
-
-      /**
-       * @private
-       * @type {CanvasTextBaseline|undefined}
-       */
-      this.textBaseline_ = options.textBaseline;
-
-      /**
-       * @private
-       * @type {import("./Fill.js").default|null}
-       */
-      this.fill_ =
-        options.fill !== undefined
-          ? options.fill
-          : new Fill({color: DEFAULT_FILL_COLOR});
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.maxAngle_ =
-        options.maxAngle !== undefined ? options.maxAngle : Math.PI / 4;
-
-      /**
-       * @private
-       * @type {TextPlacement}
-       */
-      this.placement_ =
-        options.placement !== undefined ? options.placement : 'point';
-
-      /**
-       * @private
-       * @type {boolean}
-       */
-      this.overflow_ = !!options.overflow;
-
-      /**
-       * @private
-       * @type {import("./Stroke.js").default|null}
-       */
-      this.stroke_ = options.stroke !== undefined ? options.stroke : null;
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.offsetX_ = options.offsetX !== undefined ? options.offsetX : 0;
-
-      /**
-       * @private
-       * @type {number}
-       */
-      this.offsetY_ = options.offsetY !== undefined ? options.offsetY : 0;
-
-      /**
-       * @private
-       * @type {import("./Fill.js").default|null}
-       */
-      this.backgroundFill_ = options.backgroundFill
-        ? options.backgroundFill
-        : null;
-
-      /**
-       * @private
-       * @type {import("./Stroke.js").default|null}
-       */
-      this.backgroundStroke_ = options.backgroundStroke
-        ? options.backgroundStroke
-        : null;
-
-      /**
-       * @private
-       * @type {Array<number>|null}
-       */
-      this.padding_ = options.padding === undefined ? null : options.padding;
-
-      /**
-       * @private
-       * @type {import('../style/Style.js').DeclutterMode|undefined}
-       */
-      this.declutterMode_ = options.declutterMode;
-    }
-
-    /**
-     * Clones the style.
-     * @return {Text} The cloned style.
-     * @api
-     */
-    clone() {
-      const scale = this.getScale();
-      return new Text({
-        font: this.getFont(),
-        placement: this.getPlacement(),
-        repeat: this.getRepeat(),
-        maxAngle: this.getMaxAngle(),
-        overflow: this.getOverflow(),
-        rotation: this.getRotation(),
-        rotateWithView: this.getRotateWithView(),
-        keepUpright: this.getKeepUpright(),
-        scale: Array.isArray(scale) ? scale.slice() : scale,
-        text: this.getText(),
-        textAlign: this.getTextAlign(),
-        justify: this.getJustify(),
-        textBaseline: this.getTextBaseline(),
-        fill:
-          this.getFill() instanceof Fill
-            ? /** @type {Fill} */ (this.getFill()).clone()
-            : this.getFill(),
-        stroke: this.getStroke()?.clone(),
-        offsetX: this.getOffsetX(),
-        offsetY: this.getOffsetY(),
-        backgroundFill: this.getBackgroundFill()?.clone(),
-        backgroundStroke: this.getBackgroundStroke()?.clone(),
-        padding: this.getPadding() || undefined,
-        declutterMode: this.getDeclutterMode(),
-      });
-    }
-
-    /**
-     * Get the `overflow` configuration.
-     * @return {boolean} Let text overflow the length of the path they follow.
-     * @api
-     */
-    getOverflow() {
-      return this.overflow_;
-    }
-
-    /**
-     * Get the font name.
-     * @return {string|undefined} Font.
-     * @api
-     */
-    getFont() {
-      return this.font_;
-    }
-
-    /**
-     * Get the maximum angle between adjacent characters.
-     * @return {number} Angle in radians.
-     * @api
-     */
-    getMaxAngle() {
-      return this.maxAngle_;
-    }
-
-    /**
-     * Get the label placement.
-     * @return {TextPlacement} Text placement.
-     * @api
-     */
-    getPlacement() {
-      return this.placement_;
-    }
-
-    /**
-     * Get the repeat interval of the text.
-     * @return {number|undefined} Repeat interval in pixels.
-     * @api
-     */
-    getRepeat() {
-      return this.repeat_;
-    }
-
-    /**
-     * Get the x-offset for the text.
-     * @return {number} Horizontal text offset.
-     * @api
-     */
-    getOffsetX() {
-      return this.offsetX_;
-    }
-
-    /**
-     * Get the y-offset for the text.
-     * @return {number} Vertical text offset.
-     * @api
-     */
-    getOffsetY() {
-      return this.offsetY_;
-    }
-
-    /**
-     * Get the fill style for the text.
-     * @return {import("./Fill.js").default|null} Fill style.
-     * @api
-     */
-    getFill() {
-      return this.fill_;
-    }
-
-    /**
-     * Determine whether the text rotates with the map.
-     * @return {boolean|undefined} Rotate with map.
-     * @api
-     */
-    getRotateWithView() {
-      return this.rotateWithView_;
-    }
-
-    /**
-     * Determine whether the text can be rendered upside down.
-     * @return {boolean|undefined} Keep text upright.
-     * @api
-     */
-    getKeepUpright() {
-      return this.keepUpright_;
-    }
-
-    /**
-     * Get the text rotation.
-     * @return {number|undefined} Rotation.
-     * @api
-     */
-    getRotation() {
-      return this.rotation_;
-    }
-
-    /**
-     * Get the text scale.
-     * @return {number|import("../size.js").Size|undefined} Scale.
-     * @api
-     */
-    getScale() {
-      return this.scale_;
-    }
-
-    /**
-     * Get the symbolizer scale array.
-     * @return {import("../size.js").Size} Scale array.
-     */
-    getScaleArray() {
-      return this.scaleArray_;
-    }
-
-    /**
-     * Get the stroke style for the text.
-     * @return {import("./Stroke.js").default|null} Stroke style.
-     * @api
-     */
-    getStroke() {
-      return this.stroke_;
-    }
-
-    /**
-     * Get the text to be rendered.
-     * @return {string|Array<string>|undefined} Text.
-     * @api
-     */
-    getText() {
-      return this.text_;
-    }
-
-    /**
-     * Get the text alignment.
-     * @return {CanvasTextAlign|undefined} Text align.
-     * @api
-     */
-    getTextAlign() {
-      return this.textAlign_;
-    }
-
-    /**
-     * Get the justification.
-     * @return {TextJustify|undefined} Justification.
-     * @api
-     */
-    getJustify() {
-      return this.justify_;
-    }
-
-    /**
-     * Get the text baseline.
-     * @return {CanvasTextBaseline|undefined} Text baseline.
-     * @api
-     */
-    getTextBaseline() {
-      return this.textBaseline_;
-    }
-
-    /**
-     * Get the background fill style for the text.
-     * @return {import("./Fill.js").default|null} Fill style.
-     * @api
-     */
-    getBackgroundFill() {
-      return this.backgroundFill_;
-    }
-
-    /**
-     * Get the background stroke style for the text.
-     * @return {import("./Stroke.js").default|null} Stroke style.
-     * @api
-     */
-    getBackgroundStroke() {
-      return this.backgroundStroke_;
-    }
-
-    /**
-     * Get the padding for the text.
-     * @return {Array<number>|null} Padding.
-     * @api
-     */
-    getPadding() {
-      return this.padding_;
-    }
-
-    /**
-     * Get the declutter mode of the shape
-     * @return {import("./Style.js").DeclutterMode|undefined} Shape's declutter mode
-     * @api
-     */
-    getDeclutterMode() {
-      return this.declutterMode_;
-    }
-
-    /**
-     * Set the `overflow` property.
-     *
-     * @param {boolean} overflow Let text overflow the path that it follows.
-     * @api
-     */
-    setOverflow(overflow) {
-      this.overflow_ = overflow;
-    }
-
-    /**
-     * Set the font.
-     *
-     * @param {string|undefined} font Font.
-     * @api
-     */
-    setFont(font) {
-      this.font_ = font;
-    }
-
-    /**
-     * Set the maximum angle between adjacent characters.
-     *
-     * @param {number} maxAngle Angle in radians.
-     * @api
-     */
-    setMaxAngle(maxAngle) {
-      this.maxAngle_ = maxAngle;
-    }
-
-    /**
-     * Set the x offset.
-     *
-     * @param {number} offsetX Horizontal text offset.
-     * @api
-     */
-    setOffsetX(offsetX) {
-      this.offsetX_ = offsetX;
-    }
-
-    /**
-     * Set the y offset.
-     *
-     * @param {number} offsetY Vertical text offset.
-     * @api
-     */
-    setOffsetY(offsetY) {
-      this.offsetY_ = offsetY;
-    }
-
-    /**
-     * Set the text placement.
-     *
-     * @param {TextPlacement} placement Placement.
-     * @api
-     */
-    setPlacement(placement) {
-      this.placement_ = placement;
-    }
-
-    /**
-     * Set the repeat interval of the text.
-     * @param {number|undefined} [repeat] Repeat interval in pixels.
-     * @api
-     */
-    setRepeat(repeat) {
-      this.repeat_ = repeat;
-    }
-
-    /**
-     * Set whether to rotate the text with the view.
-     *
-     * @param {boolean} rotateWithView Rotate with map.
-     * @api
-     */
-    setRotateWithView(rotateWithView) {
-      this.rotateWithView_ = rotateWithView;
-    }
-
-    /**
-     * Set whether the text can be rendered upside down.
-     *
-     * @param {boolean} keepUpright Keep text upright.
-     * @api
-     */
-    setKeepUpright(keepUpright) {
-      this.keepUpright_ = keepUpright;
-    }
-
-    /**
-     * Set the fill.
-     *
-     * @param {import("./Fill.js").default|null} fill Fill style.
-     * @api
-     */
-    setFill(fill) {
-      this.fill_ = fill;
-    }
-
-    /**
-     * Set the rotation.
-     *
-     * @param {number|undefined} rotation Rotation.
-     * @api
-     */
-    setRotation(rotation) {
-      this.rotation_ = rotation;
-    }
-
-    /**
-     * Set the scale.
-     *
-     * @param {number|import("../size.js").Size|undefined} scale Scale.
-     * @api
-     */
-    setScale(scale) {
-      this.scale_ = scale;
-      this.scaleArray_ = toSize(scale !== undefined ? scale : 1);
-    }
-
-    /**
-     * Set the stroke.
-     *
-     * @param {import("./Stroke.js").default|null} stroke Stroke style.
-     * @api
-     */
-    setStroke(stroke) {
-      this.stroke_ = stroke;
-    }
-
-    /**
-     * Set the text.
-     *
-     * @param {string|Array<string>|undefined} text Text.
-     * @api
-     */
-    setText(text) {
-      this.text_ = text;
-    }
-
-    /**
-     * Set the text alignment.
-     *
-     * @param {CanvasTextAlign|undefined} textAlign Text align.
-     * @api
-     */
-    setTextAlign(textAlign) {
-      this.textAlign_ = textAlign;
-    }
-
-    /**
-     * Set the justification.
-     *
-     * @param {TextJustify|undefined} justify Justification.
-     * @api
-     */
-    setJustify(justify) {
-      this.justify_ = justify;
-    }
-
-    /**
-     * Set the text baseline.
-     *
-     * @param {CanvasTextBaseline|undefined} textBaseline Text baseline.
-     * @api
-     */
-    setTextBaseline(textBaseline) {
-      this.textBaseline_ = textBaseline;
-    }
-
-    /**
-     * Set the background fill.
-     *
-     * @param {import("./Fill.js").default|null} fill Fill style.
-     * @api
-     */
-    setBackgroundFill(fill) {
-      this.backgroundFill_ = fill;
-    }
-
-    /**
-     * Set the background stroke.
-     *
-     * @param {import("./Stroke.js").default|null} stroke Stroke style.
-     * @api
-     */
-    setBackgroundStroke(stroke) {
-      this.backgroundStroke_ = stroke;
-    }
-
-    /**
-     * Set the padding (`[top, right, bottom, left]`).
-     *
-     * @param {Array<number>|null} padding Padding.
-     * @api
-     */
-    setPadding(padding) {
-      this.padding_ = padding;
     }
   }
 
@@ -25124,681 +25896,6 @@ var venomaps = (function () {
   }
 
   /**
-   * @module ol/style/Icon
-   */
-
-  /**
-   * @typedef {'fraction' | 'pixels'} IconAnchorUnits
-   * Anchor unit can be either a fraction of the icon size or in pixels.
-   */
-
-  /**
-   * @typedef {'bottom-left' | 'bottom-right' | 'top-left' | 'top-right'} IconOrigin
-   * Icon origin. One of 'bottom-left', 'bottom-right', 'top-left', 'top-right'.
-   */
-
-  /**
-   * @typedef {Object} Options
-   * @property {Array<number>} [anchor=[0.5, 0.5]] Anchor. Default value is the icon center.
-   * @property {IconOrigin} [anchorOrigin='top-left'] Origin of the anchor: `bottom-left`, `bottom-right`,
-   * `top-left` or `top-right`.
-   * @property {IconAnchorUnits} [anchorXUnits='fraction'] Units in which the anchor x value is
-   * specified. A value of `'fraction'` indicates the x value is a fraction of the icon. A value of `'pixels'` indicates
-   * the x value in pixels.
-   * @property {IconAnchorUnits} [anchorYUnits='fraction'] Units in which the anchor y value is
-   * specified. A value of `'fraction'` indicates the y value is a fraction of the icon. A value of `'pixels'` indicates
-   * the y value in pixels.
-   * @property {import("../color.js").Color|string} [color] Color to tint the icon. If not specified,
-   * the icon will be left as is.
-   * @property {null|string} [crossOrigin] The `crossOrigin` attribute for loaded images. Note that you must provide a
-   * `crossOrigin` value if you want to access pixel data with the Canvas renderer.
-   * See https://developer.mozilla.org/en-US/docs/Web/HTML/CORS_enabled_image for more detail.
-   * @property {ReferrerPolicy} [referrerPolicy] The `referrerPolicy` property for loaded images.
-   * @property {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} [img] Image object for the icon.
-   * @property {Array<number>} [displacement=[0, 0]] Displacement of the icon in pixels.
-   * Positive values will shift the icon right and up.
-   * @property {number} [opacity=1] Opacity of the icon.
-   * @property {number} [width] The width of the icon in pixels. This can't be used together with `scale`.
-   * @property {number} [height] The height of the icon in pixels. This can't be used together with `scale`.
-   * @property {number|import("../size.js").Size} [scale=1] Scale.
-   * @property {boolean} [rotateWithView=false] Whether to rotate the icon with the view.
-   * @property {number} [rotation=0] Rotation in radians (positive rotation clockwise).
-   * @property {Array<number>} [offset=[0, 0]] Offset which, together with `size` and `offsetOrigin`, defines the
-   * sub-rectangle to use from the original (sprite) image.
-   * @property {IconOrigin} [offsetOrigin='top-left'] Origin of the offset: `bottom-left`, `bottom-right`,
-   * `top-left` or `top-right`.
-   * @property {import("../size.js").Size} [size] Icon size in pixels. Used together with `offset` to define the
-   * sub-rectangle to use from the original (sprite) image.
-   * @property {string} [src] Image source URI.
-   * @property {import("./Style.js").DeclutterMode} [declutterMode] Declutter mode.
-   */
-
-  /**
-   * @param {number} width The width.
-   * @param {number} height The height.
-   * @param {number|undefined} wantedWidth The wanted width.
-   * @param {number|undefined} wantedHeight The wanted height.
-   * @return {number|Array<number>} The scale.
-   */
-  function calculateScale(width, height, wantedWidth, wantedHeight) {
-    if (wantedWidth !== undefined && wantedHeight !== undefined) {
-      return [wantedWidth / width, wantedHeight / height];
-    }
-    if (wantedWidth !== undefined) {
-      return wantedWidth / width;
-    }
-    if (wantedHeight !== undefined) {
-      return wantedHeight / height;
-    }
-    return 1;
-  }
-
-  /**
-   * @classdesc
-   * Set icon style for vector features.
-   * @api
-   */
-  class Icon extends ImageStyle {
-    /**
-     * @param {Options} [options] Options.
-     */
-    constructor(options) {
-      options = options || {};
-
-      /**
-       * @type {number}
-       */
-      const opacity = options.opacity !== undefined ? options.opacity : 1;
-
-      /**
-       * @type {number}
-       */
-      const rotation = options.rotation !== undefined ? options.rotation : 0;
-
-      /**
-       * @type {number|import("../size.js").Size}
-       */
-      const scale = options.scale !== undefined ? options.scale : 1;
-
-      /**
-       * @type {boolean}
-       */
-      const rotateWithView =
-        options.rotateWithView !== undefined ? options.rotateWithView : false;
-
-      super({
-        opacity: opacity,
-        rotation: rotation,
-        scale: scale,
-        displacement:
-          options.displacement !== undefined ? options.displacement : [0, 0],
-        rotateWithView: rotateWithView,
-        declutterMode: options.declutterMode,
-      });
-
-      /**
-       * @private
-       * @type {Array<number>}
-       */
-      this.anchor_ = options.anchor !== undefined ? options.anchor : [0.5, 0.5];
-
-      /**
-       * @private
-       * @type {Array<number>|null}
-       */
-      this.normalizedAnchor_ = null;
-
-      /**
-       * @private
-       * @type {IconOrigin}
-       */
-      this.anchorOrigin_ =
-        options.anchorOrigin !== undefined ? options.anchorOrigin : 'top-left';
-
-      /**
-       * @private
-       * @type {IconAnchorUnits}
-       */
-      this.anchorXUnits_ =
-        options.anchorXUnits !== undefined ? options.anchorXUnits : 'fraction';
-
-      /**
-       * @private
-       * @type {IconAnchorUnits}
-       */
-      this.anchorYUnits_ =
-        options.anchorYUnits !== undefined ? options.anchorYUnits : 'fraction';
-
-      /**
-       * @private
-       * @type {?string}
-       */
-      this.crossOrigin_ =
-        options.crossOrigin !== undefined ? options.crossOrigin : null;
-
-      /**
-       * @private
-       * @type {ReferrerPolicy|undefined}
-       */
-      this.referrerPolicy_ = options.referrerPolicy;
-
-      const image = options.img !== undefined ? options.img : null;
-
-      let cacheKey = options.src;
-
-      assert(
-        !(cacheKey !== undefined && image),
-        '`image` and `src` cannot be provided at the same time',
-      );
-
-      if ((cacheKey === undefined || cacheKey.length === 0) && image) {
-        cacheKey =
-          /** @type {HTMLImageElement} */ (image).src ||
-          getUid(/** @type {Object} */ (image));
-      }
-      assert(
-        cacheKey !== undefined && cacheKey.length > 0,
-        'A defined and non-empty `src` or `image` must be provided',
-      );
-
-      assert(
-        !(
-          (options.width !== undefined || options.height !== undefined) &&
-          options.scale !== undefined
-        ),
-        '`width` or `height` cannot be provided together with `scale`',
-      );
-
-      let imageState;
-      if (options.src !== undefined) {
-        imageState = ImageState.IDLE;
-      } else if (image !== undefined) {
-        if ('complete' in /** @type {HTMLImageElement} */ (image)) {
-          if (/** @type {HTMLImageElement} */ (image).complete) {
-            imageState = /** @type {HTMLImageElement} */ (image).src
-              ? ImageState.LOADED
-              : ImageState.IDLE;
-          } else {
-            imageState = ImageState.LOADING;
-          }
-        } else {
-          imageState = ImageState.LOADED;
-        }
-      }
-
-      /**
-       * @private
-       * @type {import("../color.js").Color|null}
-       */
-      this.color_ = options.color !== undefined ? asArray(options.color) : null;
-
-      /**
-       * @private
-       * @type {import("./IconImage.js").default}
-       */
-      this.iconImage_ = get(
-        image,
-        /** @type {string} */ (cacheKey),
-        {
-          crossOrigin: this.crossOrigin_,
-          referrerPolicy: this.referrerPolicy_,
-        },
-        imageState,
-        this.color_,
-      );
-
-      /**
-       * @private
-       * @type {Array<number>}
-       */
-      this.offset_ = options.offset !== undefined ? options.offset : [0, 0];
-      /**
-       * @private
-       * @type {IconOrigin}
-       */
-      this.offsetOrigin_ =
-        options.offsetOrigin !== undefined ? options.offsetOrigin : 'top-left';
-
-      /**
-       * @private
-       * @type {Array<number>|null}
-       */
-      this.origin_ = null;
-
-      /**
-       * @private
-       * @type {import("../size.js").Size|null}
-       */
-      this.size_ = options.size !== undefined ? options.size : null;
-
-      /**
-       * @private
-       */
-      this.initialOptions_;
-
-      /**
-       * Calculate the scale if width or height were given.
-       */
-      if (options.width !== undefined || options.height !== undefined) {
-        let width, height;
-        if (options.size) {
-          [width, height] = options.size;
-        } else {
-          const image = this.getImage(1);
-          if (image.width && image.height) {
-            width = image.width;
-            height = image.height;
-          } else if (image instanceof HTMLImageElement) {
-            this.initialOptions_ = options;
-            const onload = () => {
-              this.unlistenImageChange(onload);
-              if (!this.initialOptions_) {
-                return;
-              }
-              const imageSize = this.iconImage_.getSize();
-              if (!imageSize) {
-                return;
-              }
-              this.setScale(
-                calculateScale(
-                  imageSize[0],
-                  imageSize[1],
-                  options.width,
-                  options.height,
-                ),
-              );
-            };
-            this.listenImageChange(onload);
-            return;
-          }
-        }
-        if (width !== undefined) {
-          this.setScale(
-            calculateScale(
-              width,
-              /** @type {number} */ (height),
-              options.width,
-              options.height,
-            ),
-          );
-        }
-      }
-    }
-
-    /**
-     * Clones the style. The underlying Image/HTMLCanvasElement is not cloned.
-     * @return {Icon} The cloned style.
-     * @api
-     * @override
-     */
-    clone() {
-      let scale, width, height;
-      if (this.initialOptions_) {
-        width = this.initialOptions_.width;
-        height = this.initialOptions_.height;
-      } else {
-        scale = this.getScale();
-        scale = Array.isArray(scale) ? scale.slice() : scale;
-      }
-      return new Icon({
-        anchor: this.anchor_.slice(),
-        anchorOrigin: this.anchorOrigin_,
-        anchorXUnits: this.anchorXUnits_,
-        anchorYUnits: this.anchorYUnits_,
-        color:
-          this.color_ && this.color_.slice
-            ? this.color_.slice()
-            : this.color_ || undefined,
-        crossOrigin: this.crossOrigin_,
-        referrerPolicy: this.referrerPolicy_,
-        offset: this.offset_.slice(),
-        offsetOrigin: this.offsetOrigin_,
-        opacity: this.getOpacity(),
-        rotateWithView: this.getRotateWithView(),
-        rotation: this.getRotation(),
-        scale,
-        width,
-        height,
-        size: this.size_ !== null ? this.size_.slice() : undefined,
-        src: this.getSrc(),
-        displacement: this.getDisplacement().slice(),
-        declutterMode: this.getDeclutterMode(),
-      });
-    }
-
-    /**
-     * Get the anchor point in pixels. The anchor determines the center point for the
-     * symbolizer.
-     * @return {Array<number>|null} Anchor.
-     * @api
-     * @override
-     */
-    getAnchor() {
-      let anchor = this.normalizedAnchor_;
-      if (!anchor) {
-        anchor = this.anchor_;
-        const size = this.getSize();
-        if (
-          this.anchorXUnits_ == 'fraction' ||
-          this.anchorYUnits_ == 'fraction'
-        ) {
-          if (!size) {
-            return null;
-          }
-          anchor = this.anchor_.slice();
-          if (this.anchorXUnits_ == 'fraction') {
-            anchor[0] *= size[0];
-          }
-          if (this.anchorYUnits_ == 'fraction') {
-            anchor[1] *= size[1];
-          }
-        }
-
-        if (this.anchorOrigin_ != 'top-left') {
-          if (!size) {
-            return null;
-          }
-          if (anchor === this.anchor_) {
-            anchor = this.anchor_.slice();
-          }
-          if (
-            this.anchorOrigin_ == 'top-right' ||
-            this.anchorOrigin_ == 'bottom-right'
-          ) {
-            anchor[0] = -anchor[0] + size[0];
-          }
-          if (
-            this.anchorOrigin_ == 'bottom-left' ||
-            this.anchorOrigin_ == 'bottom-right'
-          ) {
-            anchor[1] = -anchor[1] + size[1];
-          }
-        }
-        this.normalizedAnchor_ = anchor;
-      }
-      const displacement = this.getDisplacement();
-      const scale = this.getScaleArray();
-      // anchor is scaled by renderer but displacement should not be scaled
-      // so divide by scale here
-      return [
-        anchor[0] - displacement[0] / scale[0],
-        anchor[1] + displacement[1] / scale[1],
-      ];
-    }
-
-    /**
-     * Set the anchor point. The anchor determines the center point for the
-     * symbolizer.
-     *
-     * @param {Array<number>} anchor Anchor.
-     * @api
-     */
-    setAnchor(anchor) {
-      this.anchor_ = anchor;
-      this.normalizedAnchor_ = null;
-    }
-
-    /**
-     * Get the icon color.
-     * @return {import("../color.js").Color|null} Color.
-     * @api
-     */
-    getColor() {
-      return this.color_;
-    }
-
-    /**
-     * Set the icon color.
-     *
-     * Warning: Repeatedly setting the color on an icon style
-     * causes the icon image to be re-created each time. This can have a
-     * severe performance impact.
-     *
-     * @param {import("../color.js").Color|string|null|undefined} color Color.
-     */
-    setColor(color) {
-      const nextColor = color ? asArray(color) : null;
-      if (
-        this.color_ === nextColor ||
-        (this.color_ &&
-          nextColor &&
-          this.color_.length === nextColor.length &&
-          this.color_.every((value, index) => value === nextColor[index]))
-      ) {
-        // Discard if the color hasn't changed.
-        return;
-      }
-
-      this.color_ = nextColor;
-      const src = this.getSrc();
-      const image = src !== undefined ? null : this.getHitDetectionImage();
-      const imageState =
-        src !== undefined ? ImageState.IDLE : this.iconImage_.getImageState();
-      this.iconImage_ = get(
-        image,
-        src,
-        {
-          crossOrigin: this.crossOrigin_,
-          referrerPolicy: this.referrerPolicy_,
-        },
-        imageState,
-        this.color_,
-      );
-    }
-
-    /**
-     * Get the image icon.
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image or Canvas element. If the Icon
-     * style was configured with `src` or with a not let loaded `img`, an `ImageBitmap` will be returned.
-     * @api
-     * @override
-     */
-    getImage(pixelRatio) {
-      return this.iconImage_.getImage(pixelRatio);
-    }
-
-    /**
-     * Get the pixel ratio.
-     * @param {number} pixelRatio Pixel ratio.
-     * @return {number} The pixel ratio of the image.
-     * @api
-     * @override
-     */
-    getPixelRatio(pixelRatio) {
-      return this.iconImage_.getPixelRatio(pixelRatio);
-    }
-
-    /**
-     * @return {import("../size.js").Size|null} Image size.
-     * @override
-     */
-    getImageSize() {
-      return this.iconImage_.getSize();
-    }
-
-    /**
-     * @return {import("../ImageState.js").default} Image state.
-     * @override
-     */
-    getImageState() {
-      return this.iconImage_.getImageState();
-    }
-
-    /**
-     * @return {HTMLImageElement|HTMLCanvasElement|OffscreenCanvas|ImageBitmap} Image element.
-     * @override
-     */
-    getHitDetectionImage() {
-      return this.iconImage_.getHitDetectionImage();
-    }
-
-    /**
-     * Get the origin of the symbolizer.
-     * @return {Array<number>|null} Origin.
-     * @api
-     * @override
-     */
-    getOrigin() {
-      if (this.origin_) {
-        return this.origin_;
-      }
-      let offset = this.offset_;
-
-      if (this.offsetOrigin_ != 'top-left') {
-        const size = this.getSize();
-        const iconImageSize = this.iconImage_.getSize();
-        if (!size || !iconImageSize) {
-          return null;
-        }
-        offset = offset.slice();
-        if (
-          this.offsetOrigin_ == 'top-right' ||
-          this.offsetOrigin_ == 'bottom-right'
-        ) {
-          offset[0] = iconImageSize[0] - size[0] - offset[0];
-        }
-        if (
-          this.offsetOrigin_ == 'bottom-left' ||
-          this.offsetOrigin_ == 'bottom-right'
-        ) {
-          offset[1] = iconImageSize[1] - size[1] - offset[1];
-        }
-      }
-      this.origin_ = offset;
-      return this.origin_;
-    }
-
-    /**
-     * Get the image URL.
-     * @return {string|undefined} Image src.
-     * @api
-     */
-    getSrc() {
-      return this.iconImage_.getSrc();
-    }
-
-    /**
-     * Set the image URI
-     * @param {string} src Image source URI
-     * @api
-     */
-    setSrc(src) {
-      this.iconImage_ = get(
-        null,
-        src,
-        {
-          crossOrigin: this.crossOrigin_,
-          referrerPolicy: this.referrerPolicy_,
-        },
-        ImageState.IDLE,
-        this.color_,
-      );
-    }
-
-    /**
-     * Get the size of the icon (in pixels).
-     * @return {import("../size.js").Size|null} Image size.
-     * @api
-     * @override
-     */
-    getSize() {
-      return !this.size_ ? this.iconImage_.getSize() : this.size_;
-    }
-
-    /**
-     * Get the width of the icon (in pixels). Will return undefined when the icon image is not yet loaded.
-     * @return {number|undefined} Icon width (in pixels).
-     * @api
-     */
-    getWidth() {
-      const scale = this.getScaleArray();
-      if (this.size_) {
-        return this.size_[0] * scale[0];
-      }
-      if (this.iconImage_.getImageState() == ImageState.LOADED) {
-        const size = this.iconImage_.getSize();
-        if (size) {
-          return size[0] * scale[0];
-        }
-      }
-      return undefined;
-    }
-
-    /**
-     * Get the height of the icon (in pixels). Will return undefined when the icon image is not yet loaded.
-     * @return {number|undefined} Icon height (in pixels).
-     * @api
-     */
-    getHeight() {
-      const scale = this.getScaleArray();
-      if (this.size_) {
-        return this.size_[1] * scale[1];
-      }
-      if (this.iconImage_.getImageState() == ImageState.LOADED) {
-        const size = this.iconImage_.getSize();
-        if (size) {
-          return size[1] * scale[1];
-        }
-      }
-      return undefined;
-    }
-
-    /**
-     * Set the scale.
-     *
-     * @param {number|import("../size.js").Size} scale Scale.
-     * @api
-     * @override
-     */
-    setScale(scale) {
-      delete this.initialOptions_;
-      super.setScale(scale);
-    }
-
-    /**
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     * @override
-     */
-    listenImageChange(listener) {
-      this.iconImage_.addEventListener(
-        EventType.CHANGE,
-        /** @type {import("../events.js").ListenerFunction} */ (listener),
-      );
-    }
-
-    /**
-     * Load not yet loaded URI.
-     * When rendering a feature with an icon style, the vector renderer will
-     * automatically call this method. However, you might want to call this
-     * method yourself for preloading or other purposes.
-     * @api
-     * @override
-     */
-    load() {
-      this.iconImage_.load();
-    }
-
-    /**
-     * @param {function(import("../events/Event.js").default): void} listener Listener function.
-     * @override
-     */
-    unlistenImageChange(listener) {
-      this.iconImage_.removeEventListener(
-        EventType.CHANGE,
-        /** @type {import("../events.js").ListenerFunction} */ (listener),
-      );
-    }
-
-    /**
-     * @override
-     */
-    ready() {
-      return this.iconImage_.ready();
-    }
-  }
-
-  /**
    * @module ol/render/canvas/hitdetect
    */
 
@@ -26562,7 +26659,7 @@ var venomaps = (function () {
       );
       makeInverse(this.inversePixelTransform, this.pixelTransform);
 
-      const canvasTransform = toString$1(this.pixelTransform);
+      const canvasTransform = toString(this.pixelTransform);
       const backgroundColor = this.getBackground(frameState);
       this.useContainer(target, canvasTransform, backgroundColor, width, height);
       if (!this.containerReused) {
@@ -28012,7 +28109,7 @@ var venomaps = (function () {
       }
       case 'string': {
         if (isType(expectedType, ColorType)) {
-          return new LiteralExpression(ColorType, fromString(encoded));
+          return new LiteralExpression(ColorType, fromString$1(encoded));
         }
         if (isType(expectedType, BooleanType)) {
           return new LiteralExpression(BooleanType, !!encoded);
@@ -28992,7 +29089,7 @@ var venomaps = (function () {
     if (expression instanceof LiteralExpression) {
       // convert colors to array if possible
       if (expression.type === ColorType && typeof expression.value === 'string') {
-        const colorValue = fromString(expression.value);
+        const colorValue = fromString$1(expression.value);
         return function () {
           return colorValue;
         };
@@ -29550,7 +29647,7 @@ var venomaps = (function () {
         return (context) => {
           const value = args[0](context);
           if (expression.args[0].type === ColorType) {
-            return toString(value);
+            return toString$1(value);
           }
           return value.toString();
         };
@@ -38060,7 +38157,7 @@ var venomaps = (function () {
           const view = map.getView();
           const resolution = view.getResolution();
           if (resolution !== undefined) {
-            scale$2(delta, resolution);
+            scale$1(delta, resolution);
             rotate$1(delta, view.getRotation());
             view.adjustCenterInternal(delta);
           }
@@ -40647,7 +40744,7 @@ var venomaps = (function () {
             // Get the transform parameters from the style's transform matrix
             mapContext.transform(
               .../** @type {[number, number, number, number, number, number]} */ (
-                fromString$1(transform)
+                fromString(transform)
               ),
             );
           } else {
@@ -46031,7 +46128,7 @@ var venomaps = (function () {
   function createXYZ(options) {
     const xyzOptions = options || {};
 
-    const extent = xyzOptions.extent || get$1('EPSG:3857')?.getExtent();
+    const extent = xyzOptions.extent || get('EPSG:3857')?.getExtent();
 
     if (!extent) {
       throw new Error('Unable to determine extent for XYZ tile grid');
@@ -46102,7 +46199,7 @@ var venomaps = (function () {
    * @return {import("./extent.js").Extent} Extent.
    */
   function extentFromProjection(projection) {
-    const projectionObj = get$1(projection);
+    const projectionObj = get(projection);
     if (!projectionObj) {
       throw new Error('Unable to determine extent from unknown projection');
     }
@@ -46837,7 +46934,7 @@ var venomaps = (function () {
       if (tilePixelRatio == 1) {
         return tileSize;
       }
-      return scale(tileSize, tilePixelRatio, this.tmpSize);
+      return scale$2(tileSize, tilePixelRatio, this.tmpSize);
     }
 
     /**
@@ -47489,7 +47586,7 @@ var venomaps = (function () {
      * @api
      */
     setTileGridForProjection(projection, tilegrid) {
-      const proj = get$1(projection);
+      const proj = get(projection);
       if (proj) {
         const projKey = getUid(proj);
         if (!(projKey in this.tileGridForProjection)) {
@@ -48003,7 +48100,7 @@ var venomaps = (function () {
           features.splice(i, 1);
         }
       }
-      scale$2(centroid, 1 / features.length);
+      scale$1(centroid, 1 / features.length);
       const searchCenter = getCenter(extent);
       const ratio = this.interpolationRatio;
       const geometry = new Point([
@@ -50228,14 +50325,14 @@ var venomaps = (function () {
     getReadOptions(source, options) {
       if (options) {
         let dataProjection = options.dataProjection
-          ? get$1(options.dataProjection)
+          ? get(options.dataProjection)
           : this.readProjection(source);
         if (
           options.extent &&
           dataProjection &&
           dataProjection.getUnits() === 'tile-pixels'
         ) {
-          const tileProjection = get$1(dataProjection);
+          const tileProjection = get(dataProjection);
           if (tileProjection) {
             tileProjection.setWorldExtent(options.extent);
             dataProjection = tileProjection;
@@ -50370,9 +50467,9 @@ var venomaps = (function () {
    */
   function transformGeometryWithOptions(geometry, write, options) {
     const featureProjection = options
-      ? get$1(options.featureProjection)
+      ? get(options.featureProjection)
       : null;
-    const dataProjection = options ? get$1(options.dataProjection) : null;
+    const dataProjection = options ? get(options.dataProjection) : null;
 
     let transformed = geometry;
     if (
@@ -50837,7 +50934,7 @@ var venomaps = (function () {
        * @type {import("../proj/Projection.js").default}
        */
       this.dataProjection =
-        get$1(
+        get(
           options.dataProjection ? options.dataProjection : 'EPSG:4326',
         ) ?? undefined;
 
@@ -50846,7 +50943,7 @@ var venomaps = (function () {
          * @type {import("../proj/Projection.js").default}
          */
         this.defaultFeatureProjection =
-          get$1(options.featureProjection) ?? undefined;
+          get(options.featureProjection) ?? undefined;
       }
 
       if (options.featureClass) {
@@ -50994,9 +51091,9 @@ var venomaps = (function () {
       let projection;
       if (crs) {
         if (crs['type'] == 'name') {
-          projection = get$1(crs['properties']['name']);
+          projection = get(crs['properties']['name']);
         } else if (crs['type'] === 'EPSG') {
-          projection = get$1('EPSG:' + crs['properties']['code']);
+          projection = get('EPSG:' + crs['properties']['code']);
         } else {
           throw new Error('Unknown SRS type');
         }
@@ -51454,7 +51551,6 @@ var venomaps = (function () {
           const infomap = JSON.parse(mapblock.dataset.infomap);
           const { mapid, lat: maplat, lon: maplon, zoom, cluster_color, cluster_bg, destination, routes, zoom_markers, disable_clusters } = infomap;
           const styleUrl = decodeURIComponent(infomap.style_url);
-          const routeColors = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
 
           // --- PARAMETRI BASEMAP VETTORIALE (GeoJSON) ---
           const isVector             = !!( infomap.is_vector );
@@ -51472,89 +51568,6 @@ var venomaps = (function () {
           let routeInfoOverlay = null;
           let nextPanelZ = 10;
           let clusterUpdateScheduled = false;
-
-          /**
-           * Restituisce l'istanza corretta di ol/style/Image per un simbolo puntuale.
-           * @param {string} shape   circle | square | triangle | diamond | hexagon | cross
-           * @param {number} size    raggio in pixel
-           * @param {string} color   colore esadecimale
-           * @return {import('ol/style/Image').default}
-           */
-          const getPointSymbol = ( shape, size, color ) => {
-              const radius = Math.max( parseInt( size, 10 ) || 1, 1 );
-              const fill   = new Fill( { color: color } );
-
-              switch ( shape ) {
-                  case 'circle':
-                      return new CircleStyle( { radius, fill } );
-                  case 'square':
-                      return new RegularShape( {
-                          points: 4,
-                          radius: radius * 1.1, // compenso visivo rispetto al cerchio
-                          angle: Math.PI / 4,
-                          fill,
-                      } );
-                  case 'triangle':
-                      return new RegularShape( {
-                          points: 3,
-                          radius: radius * 1.2,
-                          angle: Math.PI / 2,
-                          fill,
-                      } );
-                  case 'diamond':
-                      return new RegularShape( {
-                          points: 4,
-                          radius: radius * 1.1,
-                          angle: 0,
-                          fill,
-                      } );
-                  case 'hexagon':
-                      return new RegularShape( {
-                          points: 6,
-                          radius,
-                          angle: Math.PI / 6,
-                          fill,
-                      } );
-                  case 'cross':
-                      return new RegularShape( {
-                          points: 4,
-                          radius,
-                          radius2: radius * 0.4,
-                          angle: Math.PI / 4,
-                          fill,
-                      } );
-                  default:
-                      return new CircleStyle( { radius, fill } );
-              }
-          };
-
-          /**
-           * Restituisce lo stile ol/style/Style per geometrie poligonali (Polygon / MultiPolygon).
-           * @param {object} feature feature OpenLayers
-           * @param {string} fillColor colore esadecimale di riempimento
-           * @param {string} strokeColor colore esadecimale del bordo
-           * @param {boolean} showNames mostra i nomi degli stati/poligoni
-           * @param {boolean} showBoundaries mostra i confini (stroke)
-           * @return {import('ol/style/Style').default}
-           */
-          const getPolygonStyle = ( feature, fillColor, strokeColor, showNames, showBoundaries ) => {
-              const styleObj = {
-                  fill: new Fill( { color: fillColor } ),
-              };
-              if ( showBoundaries ) {
-                  styleObj.stroke = new Stroke( { color: strokeColor, width: 1.5 } );
-              }
-              if ( showNames ) {
-                  styleObj.text = new Text( {
-                      text:    feature.get( 'name' ) || '',
-                      fill:    new Fill( { color: '#ffffff' } ),
-                      font:    'bold 12px sans-serif',
-                      stroke:  new Stroke( { color: 'rgba(0, 0, 0, 0.7)', width: 3 } ),
-                      offsetY: -10,
-                  } );
-              }
-              return new Style( styleObj );
-          };
 
           // --- VECTOR BASEMAP (GeoJSON) ---
           let vectorLayer = null;
@@ -51807,7 +51820,7 @@ var venomaps = (function () {
                           feature.set('route_data', routeData);
                           feature.set('route_title', routeData.title);
                           // Colore selezionato in map-edit; fallback alla palette hardcoded per posizione
-                          const routeColor = routeData.color ? routeData.color : routeColors[index % routeColors.length];
+                          const routeColor = routeData.color ? routeData.color : ROUTE_DEFAULT_COLORS[index % ROUTE_DEFAULT_COLORS.length];
                           feature.setStyle(new Style({
                               stroke: new Stroke({
                                   color: routeColor,

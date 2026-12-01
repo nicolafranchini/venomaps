@@ -1,9 +1,10 @@
 import './venomaps.css'; // Rollup userà questo per generare il file CSS
 import { patchFirefoxCanvas } from './canvas-compat.js';
+import { getPointSymbol, getPolygonStyle, ROUTE_DEFAULT_COLORS } from './venomaps-shared.js';
 import { Map as OlMap, View, Overlay, Feature } from 'ol';
 import { fromLonLat } from 'ol/proj';
 import { Point, LineString } from 'ol/geom';
-import { Style, Icon, Circle, RegularShape, Fill, Stroke, Text } from 'ol/style';
+import { Style, Icon, Circle, Fill, Stroke, Text } from 'ol/style';
 import { Vector as VectorSource, Cluster, OSM} from 'ol/source';
 import { asArray } from 'ol/color';
 import { Vector as VectorLayer, Tile } from 'ol/layer';
@@ -23,7 +24,6 @@ const VenoMaps = {
         const infomap = JSON.parse(mapblock.dataset.infomap);
         const { mapid, lat: maplat, lon: maplon, zoom, cluster_color, cluster_bg, destination, routes, zoom_markers, disable_clusters } = infomap;
         const styleUrl = decodeURIComponent(infomap.style_url);
-        const routeColors = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
 
         // --- PARAMETRI BASEMAP VETTORIALE (GeoJSON) ---
         const isVector             = !!( infomap.is_vector );
@@ -41,89 +41,6 @@ const VenoMaps = {
         let routeInfoOverlay = null;
         let nextPanelZ = 10;
         let clusterUpdateScheduled = false;
-
-        /**
-         * Restituisce l'istanza corretta di ol/style/Image per un simbolo puntuale.
-         * @param {string} shape   circle | square | triangle | diamond | hexagon | cross
-         * @param {number} size    raggio in pixel
-         * @param {string} color   colore esadecimale
-         * @return {import('ol/style/Image').default}
-         */
-        const getPointSymbol = ( shape, size, color ) => {
-            const radius = Math.max( parseInt( size, 10 ) || 1, 1 );
-            const fill   = new Fill( { color: color } );
-
-            switch ( shape ) {
-                case 'circle':
-                    return new Circle( { radius, fill } );
-                case 'square':
-                    return new RegularShape( {
-                        points: 4,
-                        radius: radius * 1.1, // compenso visivo rispetto al cerchio
-                        angle: Math.PI / 4,
-                        fill,
-                    } );
-                case 'triangle':
-                    return new RegularShape( {
-                        points: 3,
-                        radius: radius * 1.2,
-                        angle: Math.PI / 2,
-                        fill,
-                    } );
-                case 'diamond':
-                    return new RegularShape( {
-                        points: 4,
-                        radius: radius * 1.1,
-                        angle: 0,
-                        fill,
-                    } );
-                case 'hexagon':
-                    return new RegularShape( {
-                        points: 6,
-                        radius,
-                        angle: Math.PI / 6,
-                        fill,
-                    } );
-                case 'cross':
-                    return new RegularShape( {
-                        points: 4,
-                        radius,
-                        radius2: radius * 0.4,
-                        angle: Math.PI / 4,
-                        fill,
-                    } );
-                default:
-                    return new Circle( { radius, fill } );
-            }
-        };
-
-        /**
-         * Restituisce lo stile ol/style/Style per geometrie poligonali (Polygon / MultiPolygon).
-         * @param {object} feature feature OpenLayers
-         * @param {string} fillColor colore esadecimale di riempimento
-         * @param {string} strokeColor colore esadecimale del bordo
-         * @param {boolean} showNames mostra i nomi degli stati/poligoni
-         * @param {boolean} showBoundaries mostra i confini (stroke)
-         * @return {import('ol/style/Style').default}
-         */
-        const getPolygonStyle = ( feature, fillColor, strokeColor, showNames, showBoundaries ) => {
-            const styleObj = {
-                fill: new Fill( { color: fillColor } ),
-            };
-            if ( showBoundaries ) {
-                styleObj.stroke = new Stroke( { color: strokeColor, width: 1.5 } );
-            }
-            if ( showNames ) {
-                styleObj.text = new Text( {
-                    text:    feature.get( 'name' ) || '',
-                    fill:    new Fill( { color: '#ffffff' } ),
-                    font:    'bold 12px sans-serif',
-                    stroke:  new Stroke( { color: 'rgba(0, 0, 0, 0.7)', width: 3 } ),
-                    offsetY: -10,
-                } );
-            }
-            return new Style( styleObj );
-        };
 
         // --- VECTOR BASEMAP (GeoJSON) ---
         let vectorLayer = null;
@@ -389,7 +306,7 @@ const VenoMaps = {
                         feature.set('route_data', routeData);
                         feature.set('route_title', routeData.title);
                         // Colore selezionato in map-edit; fallback alla palette hardcoded per posizione
-                        const routeColor = routeData.color ? routeData.color : routeColors[index % routeColors.length];
+                        const routeColor = routeData.color ? routeData.color : ROUTE_DEFAULT_COLORS[index % ROUTE_DEFAULT_COLORS.length];
                         feature.setStyle(new Style({
                             stroke: new Stroke({
                                 color: routeColor,

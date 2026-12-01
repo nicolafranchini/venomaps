@@ -1,8 +1,9 @@
 import './venomaps-admin.css';
 import { patchFirefoxCanvas } from './canvas-compat.js';
+import { getPointSymbol, getPolygonStyle, ROUTE_DEFAULT_COLORS, routeDefaultColor, normalizeHexColor, getDefaultMarkerIcon, defaultIcon } from './venomaps-shared.js';
 import { Feature, Map as OlMap, View, Overlay } from 'ol';
 import { Point } from 'ol/geom';
-import { Style, Circle, RegularShape, Fill, Stroke, Text, Icon } from 'ol/style';
+import { Style, Circle, Fill, Stroke, Text, Icon } from 'ol/style';
 import { extend } from 'ol/extent';
 import { fromLonLat, toLonLat } from 'ol/proj';
 import { Tile, Vector as VectorLayer } from 'ol/layer';
@@ -70,8 +71,6 @@ const VenomapsAdmin = function(){
 	let infoboxEditorInitialized = false;
 	let infoboxSyncLocked = false;
 	const routeTokenFields = new Map();
-	const defaultIcon = '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px" width="30px" height="30px" fill="currentColor" viewBox="0 0 30 30" xml:space="preserve"><path fill="#ffffff" d="M15,0C8.1,0,2.5,5.5,2.5,12.3S8,23.9,15,30c7-6.1,12.5-10.9,12.5-17.7S21.9,0,15,0z"/><path fill="currentColor" d="M15,1C8.7,1,3.5,6.1,3.5,12.3S8.3,22.8,15,28.7c6.7-5.9,11.5-10.2,11.5-16.4S21.3,1,15,1z M15,17.2 c-2.5,0-4.6-2.1-4.6-4.6c0-2.5,2.1-4.6,4.6-4.6s4.6,2.1,4.6,4.6C19.6,15.1,17.5,17.2,15,17.2z"/></svg>';
-
 	function init() {
 		initModal();
 		initRows();
@@ -290,77 +289,6 @@ const VenomapsAdmin = function(){
 		drawSavedRoutesOnLoad();
 	}
 
-	// =========================================================================
-	// HELPER STILI VETTORIALI E CONDIVISIONE GLOBALE
-	// =========================================================================
-
-	function getPreviewSymbol(shape, size, color) {
-		const radius = Math.max(parseInt(size, 10) || 1, 1);
-		const fill   = new Fill({ color: color });
-
-		switch (shape) {
-			case 'circle':
-				return new Circle({ radius, fill });
-			case 'square':
-				return new RegularShape({
-					points: 4,
-					radius: radius * 1.1,
-					angle: Math.PI / 4,
-					fill,
-				});
-			case 'triangle':
-				return new RegularShape({
-					points: 3,
-					radius: radius * 1.2,
-					angle: Math.PI / 2,
-					fill,
-				});
-			case 'diamond':
-				return new RegularShape({
-					points: 4,
-					radius: radius * 1.1,
-					angle: 0,
-					fill,
-				});
-			case 'hexagon':
-				return new RegularShape({
-					points: 6,
-					radius,
-					angle: Math.PI / 6,
-					fill,
-				});
-			case 'cross':
-				return new RegularShape({
-					points: 4,
-					radius,
-					radius2: radius * 0.4,
-					angle: Math.PI / 4,
-					fill,
-				});
-			default:
-				return new Circle({ radius, fill });
-		}
-	}
-
-	function getPreviewPolygonStyle(feature, fillColor, strokeColor, showNames, showBoundaries) {
-		const styleObj = {
-			fill: new Fill({ color: fillColor }),
-		};
-		if (showBoundaries) {
-			styleObj.stroke = new Stroke({ color: strokeColor, width: 1.5 });
-		}
-		if (showNames) {
-			styleObj.text = new Text({
-				text: feature.get('name') || '',
-				fill: new Fill({ color: '#ffffff' }),
-				font: 'bold 12px sans-serif',
-				stroke: new Stroke({ color: 'rgba(0, 0, 0, 0.7)', width: 3 }),
-				offsetY: -10,
-			});
-		}
-		return new Style(styleObj);
-	}
-
 	/**
 	 * Stile cluster per la preview admin, identico al frontend.
 	 */
@@ -404,7 +332,7 @@ const VenomapsAdmin = function(){
 			const geomType = feature.getGeometry().getType();
 
 			if (geomType === 'Polygon' || geomType === 'MultiPolygon') {
-				return getPreviewPolygonStyle(
+				return getPolygonStyle(
 					feature,
 					styleObj.symbol_color || styleObj.default_color || '#38bdf8',
 					styleObj.background_color || styleObj.default_bg || '#0f172a',
@@ -427,7 +355,7 @@ const VenomapsAdmin = function(){
 				const dynamicSize = Math.round(baseRadius * Math.pow(zoomFactor, delta));
 
 				zoomStyleCache[currentZoom] = new Style({
-					image: getPreviewSymbol(
+					image: getPointSymbol(
 						styleObj.symbol_shape || styleObj.default_shape || 'circle',
 						dynamicSize,
 						styleObj.symbol_color || styleObj.default_color || '#38bdf8'
@@ -950,12 +878,6 @@ const VenomapsAdmin = function(){
 	 * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
 	 * Allineati alla palette usata sul frontend (src/venomaps.js).
 	 */
-	const ROUTE_DEFAULT_COLORS = ['#009CD7', '#FF6347', '#32CD32', '#FFD700', '#DA70D6', '#1E90FF'];
-
-	function routeDefaultColor(index) {
-		return ROUTE_DEFAULT_COLORS[index % ROUTE_DEFAULT_COLORS.length];
-	}
-
 	function drawSavedRoutesOnLoad() {
 		if (!previewRouteLayer || !preview_map) {
 			return;
@@ -1740,40 +1662,6 @@ const VenomapsAdmin = function(){
 	function getColorPaletteColors() {
 		const palette = window.venomapsAdminVars && window.venomapsAdminVars.color_palette;
 		return Array.isArray(palette) ? palette : [];
-	}
-
-	function normalizeHexColor(value, fallback) {
-		let color = value == null ? '' : String(value).trim();
-		if (!color) {
-			return fallback == null ? '' : fallback;
-		}
-		if (color.charAt(0) !== '#') {
-			color = '#' + color;
-		}
-		if (/^#[0-9a-fA-F]{3}$/.test(color)) {
-			color = '#' + color[1] + color[1] + color[2] + color[2] + color[3] + color[3];
-		}
-		if (/^#[0-9a-fA-F]{6}$/.test(color)) {
-			return color.toLowerCase();
-		}
-		return fallback == null ? '' : fallback;
-	}
-	/**
-	 * Restituisce un'Icona OpenLayers generata dall'SVG di default del plugin,
-	 * con il colore del marker applicato al posto di currentColor.
-	 */
-	function getDefaultMarkerIcon(color, size) {
-	    const svg = defaultIcon
-	        .replace(/fill="currentColor"/g, 'fill="' + color + '"');
-	    const dataUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-	    return new Icon({
-	        src: dataUrl,
-	        height: size,
-	        anchor: [0.5, 1],
-	        anchorXUnits: 'fraction',
-	        anchorYUnits: 'fraction',
-	        crossOrigin: 'anonymous'
-	    });
 	}
 
 	function mountNativeColorInput(container, value, onChange) {
