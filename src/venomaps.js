@@ -35,7 +35,7 @@ const VenoMaps = {
         const vectorShowNames      = !!( infomap.vector_show_names );
         const vectorShowBoundaries = !!( infomap.vector_show_boundaries );
         const vectorUrl            = infomap.vector_url            || '';
-        const vectorFitCenter      = infomap.vector_fit_center !== false;
+        const vectorFitCenter = infomap.vector_fit_center === true;
 
         let map; 
         let routeInfoOverlay = null;
@@ -68,7 +68,10 @@ const VenoMaps = {
                     vectorSource.addFeatures( features );
                     
                     const extent = vectorSource.getExtent();
-                    if ( vectorFitCenter && extent && extent[0] < Infinity ) {
+                    // Se zoom_markers è attivo, evita il fit istantaneo sulla basemap vettoriale:
+                    // il fetch è asincrono e arriverebbe dopo lo zoom animato sui marker,
+                    // sovrascrivendolo e bloccando la visuale senza animazione.
+                    if ( vectorFitCenter && !zoom_markers && extent && extent[0] < Infinity ) {
                         map.getView().fit( extent, { padding: [ 40, 40, 40, 40 ], maxZoom: 10 } );
                     } else if ( ! vectorFitCenter ) {
                         const cleanLon = parseFloat( (maplon || '').toString().replace(',', '.') );

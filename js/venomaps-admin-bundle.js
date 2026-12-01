@@ -51479,10 +51479,6 @@
   		drawSavedRoutesOnLoad();
   	}
 
-  	// =========================================================================
-  	// HELPER STILI VETTORIALI E CONDIVISIONE GLOBALE
-  	// =========================================================================
-
   	/**
   	 * Stile cluster per la preview admin, identico al frontend.
   	 */
