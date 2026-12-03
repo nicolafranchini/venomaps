@@ -470,7 +470,13 @@ class Venomaps_Edit {
 			foreach ( $marker_settings as $index => $setting ) {
 				$full_settings = array();
 				foreach ( $merged_global_defaults as $key => $default_val ) {
-					$full_settings[ $key ] = isset( $setting[ $key ] ) ? $setting[ $key ] : $default_val;
+					$saved_val = isset( $setting[ $key ] ) ? $setting[ $key ] : $default_val;
+					// I marker salvati con simbolo default hanno icon/color/size vuoti:
+					// se vuoto, si applica il default globale corrente (coerente con il frontend).
+					if ( $saved_val === '' && in_array( $key, array( 'icon', 'color', 'size' ), true ) ) {
+						$saved_val = $default_val;
+					}
+					$full_settings[ $key ] = $saved_val;
 				}
 				$output_settings[] = $full_settings;
 			}

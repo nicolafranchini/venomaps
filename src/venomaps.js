@@ -103,9 +103,13 @@ const VenoMaps = {
                         const baseZoom   = 2;
                         const zoomFactor = 2;
                         const baseRadius = parseInt( vectorSymbolSize, 10 ) || 1;
+                        const maxRadius  = 256;
 
                         const delta = Math.max( 0, currentZoom - baseZoom );
-                        const dynamicSize = Math.round( baseRadius * Math.pow( zoomFactor, delta ) );
+                        const dynamicSize = Math.min(
+                            Math.round( baseRadius * Math.pow( zoomFactor, delta ) ),
+                            maxRadius
+                        );
 
                         zoomStyleCache[ currentZoom ] = new Style( {
                             image: getPointSymbol( vectorSymbolShape, dynamicSize, vectorLandColor ),

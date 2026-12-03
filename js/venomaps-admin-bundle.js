@@ -52983,16 +52983,34 @@
   		if (!upmarker) return false; // Esci se non trovi nulla
   		const upbuttons = upmarker.querySelectorAll( '.venomaps_marker_upload_btn' );
   		const removemarkers = upmarker.querySelectorAll( '.venomaps_marker_remove_btn' );
-  		const color_component = modal_component.querySelector(".vmap-color-component");
+  		modal_component.querySelector(".vmap-color-component");
   		let get_target;
   		var om_metaImageFrame;
   		removemarkers.forEach(function(removemarker){
   			removemarker.addEventListener("click", function(e){
   				e.preventDefault();
   				removemarker.classList.add("vmap-invisible");
-  				color_component.classList.remove("vmap-hidden");
-  				loadIconImage(upmarker, false);
-  				rowdata.icon = "";
+
+  				let resetUrl = false;
+
+  				// Nel modal di un singolo marker, "rimuovi" torna alla custom icon
+  				// delle impostazioni generali (se impostata), non al simbolo default del plugin.
+  				// In Settings (nessun rowTarget) si resetta sempre al default del plugin.
+  				if (modal_component.dataset.rowTarget) {
+  					try {
+  						const globalDefaults = JSON.parse(venomapsAdminVars.default_settings || '{}');
+  						if (globalDefaults && globalDefaults.icon) {
+  							resetUrl = globalDefaults.icon;
+  						}
+  					} catch (err) {
+  						resetUrl = false;
+  					}
+  				}
+
+  				// loadIconImage gestisce da sola la visibilità di color_component
+  				// (mostra il color picker solo quando si resetta al default del plugin).
+  				loadIconImage(upmarker, resetUrl);
+  				rowdata.icon = resetUrl || "";
   				get_target = modal_component.dataset.rowTarget || false;
   				if (get_target) updateRowData(get_target);
   			});

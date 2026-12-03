@@ -1032,7 +1032,7 @@ class Venomaps_Plugin {
 				$key = $marker_index;
 				$marker_data = array();
 
-				$marker_icon = isset( $marker['icon'] ) && strlen( $marker['icon'] ) ? $marker['icon'] : false;
+				$marker_icon = isset( $marker['icon'] ) && strlen( $marker['icon'] ) ? $marker['icon'] : ( ! empty( $venomaps_options['default_icon'] ) ? $venomaps_options['default_icon'] : false );
 
 				$marker_size = isset( $marker['size'] ) && strlen( $marker['size'] ) ? $marker['size'] : $global_default_size;
 
