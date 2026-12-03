@@ -906,6 +906,7 @@ class Venomaps_Plugin {
 				'search' => 0,
 				'zoom_markers' => 0,
 				'disable_clusters' => 0,
+				'vector_fit_center' => 0,
 				// 'tags' => '',
 			),
 			$atts
@@ -947,6 +948,13 @@ class Venomaps_Plugin {
 		$lon = get_post_meta( $map_id, 'venomaps_lon', true );
 		$lon = $lon ? $lon : $this->default_coords['lon'];
 
+		// vector_fit_center è un attributo esplicito dello shortcode. Se non viene passato,
+		// si mantiene il comportamento storico di fallback: fit sulla basemap vettoriale solo
+		// quando le coordinate sono quelle di default (nessun centro personalizzato impostato).
+		$vector_fit_center = isset( $atts['vector_fit_center'] )
+			? rest_sanitize_boolean( $args['vector_fit_center'] )
+			: ( $lat === $this->default_coords['lat'] && $lon === $this->default_coords['lon'] );
+
 		$routes = get_post_meta( $map_id, 'venomaps_routes', true );
 
 		$stylemeta = get_post_meta( $map_id, 'venomaps_style', true );
@@ -981,9 +989,6 @@ class Venomaps_Plugin {
 		$vector_show_names      = $is_vector ? ( ! empty( $vector_show_names_meta ) ? $vector_show_names_meta : ( $styledata['show_names'] ?? false ? 1 : 0 ) ) : 0;
 		$vector_show_boundaries_meta = (int) get_post_meta( $map_id, 'venomaps_vector_show_boundaries', true );
 		$vector_show_boundaries      = $is_vector ? ( ! empty( $vector_show_boundaries_meta ) ? $vector_show_boundaries_meta : ( $styledata['show_boundaries'] ?? true ? 1 : 0 ) ) : 1;
-
-		// Vector basemap (GeoJSON): fit-to-features solo se il centro è il default.
-		$vector_fit_center = ( $lat === $this->default_coords['lat'] && $lon === $this->default_coords['lon'] );
 
 		$map_data = array(
 			'mapid'                 => $html_map_id,

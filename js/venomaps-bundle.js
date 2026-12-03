@@ -51593,19 +51593,13 @@ var venomaps = (function () {
                           featureProjection: 'EPSG:3857',
                       } );
                       vectorSource.addFeatures( features );
-                      
-                      const extent = vectorSource.getExtent();
-                      // Se zoom_markers è attivo, evita il fit istantaneo sulla basemap vettoriale:
-                      // il fetch è asincrono e arriverebbe dopo lo zoom animato sui marker,
-                      // sovrascrivendolo e bloccando la visuale senza animazione.
-                      if ( vectorFitCenter && !zoom_markers && extent && extent[0] < Infinity ) {
-                          map.getView().fit( extent, { padding: [ 40, 40, 40, 40 ], maxZoom: 10 } );
-                      } else if ( ! vectorFitCenter ) {
-                          const cleanLon = parseFloat( (maplon || '').toString().replace(',', '.') );
-                          const cleanLat = parseFloat( (maplat || '').toString().replace(',', '.') );
-                          if (!isNaN(cleanLon) && !isNaN(cleanLat)) {
-                              map.getView().setCenter( fromLonLat( [ cleanLon, cleanLat ] ) );
-                          }
+
+                      // Il fetch della basemap vettoriale è asincrono: se la mappa è già
+                      // pronta, rieffettua il fit sul contenuto attivo così non si sovrappone
+                      // allo zoom sui marker (zoom_markers) e non lascia la vista sull'estensione
+                      // dell'intero pattern (es. mondo intero).
+                      if ( map ) {
+                          fitView();
                       }
                   } )
                   .catch( err => console.error( '[VenoMaps Vector] load error:', err ) );
@@ -51840,6 +51834,44 @@ var venomaps = (function () {
               });
           };
 
+          // --- FIT DELLA VISTA ---
+          // Calcola l'estensione combinata di marker, rotte e (opzionalmente) basemap vettoriale,
+          // poi applica il fit. Evita sovrascritture tra fetch asincrono e timeout.
+          const fitView = () => {
+              if ( ! map ) return;
+              const combinedExtent = createEmpty();
+              let hasContent = false;
+
+              if ( markersSource.getFeatures().length > 0 ) {
+                  extend$1( combinedExtent, markersSource.getExtent() );
+                  hasContent = true;
+              }
+              if ( savedRoutesSource.getFeatures().length > 0 ) {
+                  extend$1( combinedExtent, savedRoutesSource.getExtent() );
+                  hasContent = true;
+              }
+
+              // Fit sulla basemap vettoriale solo se espressamente richiesto
+              // e non c'è altro contenuto da inquadrare.
+              if ( vectorFitCenter && ! hasContent && vectorSource && vectorSource.getFeatures().length > 0 ) {
+                  const vExtent = vectorSource.getExtent();
+                  if ( vExtent && vExtent[0] < Infinity ) {
+                      extend$1( combinedExtent, vExtent );
+                      hasContent = true;
+                  }
+              }
+
+              if ( hasContent && combinedExtent[0] < Infinity ) {
+                  const opts = { padding: [ 50, 50, 50, 50 ], duration: 1000 };
+                  if ( zoom_markers ) {
+                      opts.maxZoom = 16;
+                  } else if ( vectorFitCenter ) {
+                      opts.maxZoom = 10;
+                  }
+                  map.getView().fit( combinedExtent, opts );
+              }
+          };
+
           const updateSearch = (term) => {
 
               const normalizedSearchTerm = term.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -51977,6 +52009,12 @@ var venomaps = (function () {
 
           overlays.forEach(overlay => map.addOverlay(overlay));
 
+          // Fit iniziale: se Auto-fit Map è attivo, inquadra marker e rotte.
+          // Per le vector map, il fit sulla basemap avviene solo se non c'è altro contenuto.
+          if ( zoom_markers || ( vectorFitCenter && isVector && vectorUrl ) ) {
+              fitView();
+          }
+
           // Chiudi gli infopanel dei marker che vengono inglobati in un cluster (es. zoom out)
           // Differito con setTimeout per non interferire con il ciclo di ricalcolo di OpenLayers
           clusterSource.on('change', () => {
@@ -52085,23 +52123,6 @@ var venomaps = (function () {
               map.getTargetElement().style.cursor = hit ? 'pointer' : '';
           });
 
-          if (zoom_markers) {
-              setTimeout(() => {
-                  const combinedExtent = createEmpty();
-                  let hasContent = false;
-                  if (markersSource.getFeatures().length > 0) {
-                      extend$1(combinedExtent, markersSource.getExtent());
-                      hasContent = true;
-                  }
-                  if (savedRoutesSource.getFeatures().length > 0) {
-                      extend$1(combinedExtent, savedRoutesSource.getExtent());
-                      hasContent = true;
-                  }
-                  if (hasContent && combinedExtent[0] < Infinity) {
-                      map.getView().fit(combinedExtent, { padding: [50, 50, 50, 50], duration: 1000, maxZoom: 16 });
-                  }
-              }, 100);
-          }
       },
 
       /**
