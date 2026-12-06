@@ -52918,7 +52918,6 @@
   		let setValueRef = null;
   		const colors = getColorPaletteColors();
   		const ColorDropdownField = function() {
-  			const [isOpen, setIsOpen] = element.useState(false);
   			const [value, setValue] = element.useState(fallbackColor);
   			setValueRef = setValue;
 
@@ -52934,7 +52933,7 @@
   						},
   					});
   				},
-  				renderContent: function({ onClose }) {
+  				renderContent: function() {
   					return element.createElement('div', { className: 'vmap-color-dropdown-content' },
   						element.createElement(components.ColorPalette, {
   							colors: colors,
@@ -52944,14 +52943,13 @@
   								if (!color) return;
   								setValue(color);
   								onChange(color);
-  								onClose();
+  								// Non chiamiamo onClose(): si comporterà come il selettore colore nativo di Gutenberg
   							},
   							clearable: false,
   							disableCustomColors: false
   						})
   					);
-  				},
-  				isOpen: isOpen,
+  				}
   			});
   		};
 
