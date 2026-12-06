@@ -1091,9 +1091,7 @@ class Venomaps_Plugin {
 		if ( $search && $infobox_index > 1 ) {
 			$map_navbar .= '<div class="vmap-input-group">';
 			$map_navbar .= '<div class="vmap-flex-grow"><input type="text" utocomplete="off" class="venomaps-search venomaps-form-control" list="vmap-suggestions-' . $html_map_id . '" id="search-venomap-' . $html_map_id . '" placeholder="' . __( 'Search', 'venomaps' ) . '"></div>';
-			$map_navbar .= '<div class="vmap-input-group-text"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" fill="currentColor" class="bi bi-search" viewBox="0 0 16 16">
-  <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/>
-</svg></div>';
+			$map_navbar .= '<div class="vmap-input-group-text"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" fill="currentColor" class="bi bi-search" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg></div>';
 
 			if ( $destination_coords ) {
 				$map_navbar .= '<button id="get-directions-' . $html_map_id . '" class="venomaps-get-directions" style="margin-left: 10px;">' . __( 'Get Directions', 'venomaps' ) . '</button>';
@@ -1150,6 +1148,16 @@ class Venomaps_Plugin {
 			'not_found_in_trash' => __( 'No Maps found in trash.', 'venomaps' ),
 			'menu_name' => __( 'VenoMaps', 'venomaps' ),
 		);
+		$svg = '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" x="0px" y="0px" viewBox="0 0 24 24" fill="#FFFFFF"
+	 xml:space="preserve"><path d="M12,8.9c1.2,0,2.2-1,2.2-2.2c0-1.2-1-2.2-2.2-2.2c-1.2,0-2.2,1-2.2,2.2C9.9,7.9,10.8,8.9,12,8.9z"/>
+	<path d="M22.7,18.2l-1.5-0.5l1.5-0.5c0.5-0.2,0.7-0.6,0.7-1.1c0-0.5-0.3-0.9-0.7-1l-7.1-2.5c1.7-1.8,2.9-3.6,2.9-5.9
+		c0-3.5-2.9-6.4-6.5-6.4S5.5,3.1,5.5,6.6c0,2.2,1.1,3.9,2.7,5.7l-7,2.6c-0.4,0.2-0.7,0.6-0.7,1.1c0,0.5,0.3,0.9,0.7,1l1.5,0.5
+		l-1.5,0.6c-0.4,0.2-0.7,0.6-0.7,1.1c0,0.5,0.3,0.9,0.7,1l9.3,3.3c0.4,0.2,0.9,0.2,1.4,0.2c0.5,0,0.9-0.1,1.4-0.2l9.3-3.3
+		c0.5-0.2,0.7-0.6,0.7-1.1C23.4,18.7,23.1,18.3,22.7,18.2z M12,1.8c2.8,0,5,2.2,5,4.9c0,2.6-2.2,4.7-5,7.2c-2.8-2.5-5-4.5-5-7.2
+		C7,3.9,9.3,1.8,12,1.8z M9.4,13.5c0.7,0.6,1.4,1.2,2.1,1.9l0.5,0.4l0.6-0.6c0.6-0.5,1.2-1.1,1.8-1.6l6.7,2.4l-8.2,2.9
+		c-0.6,0.2-1.2,0.2-1.8,0L2.8,16L9.4,13.5z M12.9,22.1c-0.6,0.2-1.2,0.2-1.8,0l-8.3-2.9L5,18.4l5.6,2c0.4,0.2,0.9,0.2,1.4,0.2
+		c0.5,0,0.9-0.1,1.4-0.2l5.5-1.9l2.3,0.8L12.9,22.1z"/></svg>';
+		$menu_icon = 'data:image/svg+xml;base64,' . base64_encode( $svg );
 
 		$venomaps_cpt_args = array(
 			'labels' => $venomaps_cpt_labels,
@@ -1162,7 +1170,8 @@ class Venomaps_Plugin {
 			'map_meta_cap' => true,
 			'menu_position' => null,
 			'supports' => array( 'title' ),
-			'menu_icon' => 'dashicons-location-alt',
+			'menu_icon'   => $menu_icon,
+			// 'menu_icon' => 'dashicons-location-alt',
 			'show_in_rest' => false, // disable Gutenberg editor.
 			'public' => false, // $exclude_from_search, $publicly_queryable, $show_ui, and $show_in_nav_menus are inherited from public.
 			'show_ui' => true,
