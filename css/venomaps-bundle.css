@@ -504,10 +504,10 @@ input[type="text"].venomaps-form-control{
   display: block;
   width: 100%;
   padding: .375rem .75rem;
-  margin: 0;
+  margin: 0 !important;
   margin-bottom: 0.6rem;
   font-size: 1rem;
-  font-weight: 400;
+  font-weight: inherit;
   line-height: 1.5;
   color: inherit;
   -webkit-appearance: none;
@@ -518,13 +518,19 @@ input[type="text"].venomaps-form-control{
   border: 1px solid rgba(100, 100, 100, 0.2);
   border-radius: 0;
   position: relative;
+  font-family: inherit;
 }
+input.venomaps-form-control::placeholder {
+  font-family: inherit;
+}
+
 
 .vmap-input-group{
   position: relative;
   display: block;
   width: 100%;
   display: flex;
+  margin-bottom: 1rem;
 }
 .vmap-flex{
   display: flex;
@@ -536,6 +542,10 @@ input[type="text"].venomaps-form-control{
 .vmap-input-group-text{
   padding: .375rem 1rem;
   font-size: 1rem;
-  line-height: 2;
+  display: flex;
+  align-items: center;
 }
-
+.vmap-input-group-text > svg{
+  width: 1em;
+  height: 1em;
+}

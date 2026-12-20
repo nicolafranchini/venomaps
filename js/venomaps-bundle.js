@@ -51668,26 +51668,26 @@ var venomaps = (function () {
                       if (size === 0) return null;
 
                       if (size > 1) {
-                          const cluster_bg_array = asArray(cluster_bg).slice();
-                          cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
+                          // const cluster_bg_array = asArray(cluster_bg).slice();
+                          // cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
                           const radius = Math.min(parseInt(Math.sqrt(size) + 16), 25);
                           return [
-                              new Style({ 
-                                  image: new CircleStyle({ 
-                                      radius: (7 + radius), 
-                                      fill: new Fill({ color: cluster_bg_array }) 
-                                  }) 
-                              }),
+                              // new Style({ 
+                              //     image: new Circle({ 
+                              //         radius: (7 + radius), 
+                              //         fill: new Fill({ color: cluster_bg_array }) 
+                              //     }) 
+                              // }),
                               new Style({
                                   image: new CircleStyle({ 
                                       radius: radius, 
-                                      stroke: new Stroke({ color: cluster_color, width: 2 }), 
-                                      fill: new Fill({ color: cluster_bg }) 
+                                      stroke: new Stroke({ color: cluster_color, width: 1 }), 
+                                      fill: new Fill({ color: cluster_bg })
                                   }),
                                   text: new Text({ 
                                       text: size.toString(), 
                                       fill: new Fill({ color: cluster_color }), 
-                                      font: "bold 12px sans-serif" 
+                                      font: "normal 12px sans-serif" 
                                   })
                               })
                           ];

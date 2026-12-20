@@ -298,20 +298,20 @@ const VenomapsAdmin = function(){
 		if (size === 0) return null;
 
 		if (size > 1) {
-			const cluster_bg_array = asArray(previewClusterBg).slice();
-			cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
+			// const cluster_bg_array = asArray(previewClusterBg).slice();
+			// cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
 			const radius = Math.min(parseInt(Math.sqrt(size) + 16), 25);
 			return [
-				new Style({ 
-					image: new Circle({ 
-						radius: (7 + radius), 
-						fill: new Fill({ color: cluster_bg_array }) 
-					}) 
-				}),
+				// new Style({ 
+				// 	image: new Circle({ 
+				// 		radius: (7 + radius), 
+				// 		fill: new Fill({ color: cluster_bg_array }) 
+				// 	}) 
+				// }),
 				new Style({
 					image: new Circle({ 
 						radius: radius, 
-						stroke: new Stroke({ color: previewClusterColor, width: 2 }), 
+						stroke: new Stroke({ color: previewClusterColor, width: 1 }), 
 						fill: new Fill({ color: previewClusterBg }) 
 					}),
 					text: new Text({ 
@@ -1937,13 +1937,24 @@ const VenomapsAdmin = function(){
 			editorApi.initialize(INFOBOX_EDITOR_ID, {
 				tinymce: {
 					height: 220,
-					content_style: 'body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif; }',
+					content_style: `body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif; line-height: 1.3;}
+				        p {
+				            margin: 0 0 0.5em 0;
+				        }
+				        h1, h2, h3 {
+				            margin: 0 0 0.5em 0;
+				        }`,
+					toolbar1: 'formatselect,bold,italic,bullist,numlist,link,unlink,undo,redo',
+					// Limita il menu a tendina solo a Paragrafo, H1, H2, H3
+					block_formats: 'Paragraph=p;Heading 1=h1;Heading 2=h2;Heading 3=h3;Heading 4=h4;Heading 5=h5;Heading 6=h6',
 					init_instance_callback: function(editor) {
 						editor.on('input change undo redo', syncInfoboxToRow);
 					}
 				},
-				quicktags: { buttons: 'strong,em,link' },
-				mediaButtons: false
+				quicktags: {
+					buttons: 'strong,em,link'
+				},
+				mediaButtons: true
 			});
 		} catch (error) {
 			infoboxEditorInitialized = false;

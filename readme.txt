@@ -102,16 +102,20 @@ Default maps data provided by: OpenStreetMap [ODbL](https://www.openstreetmap.or
 == Changelog ==
 
 = 2.2.4 =
-* New: Customizable World Countries map
+* New: Customizable World Countries vector map
 * New: Customizable World Dots Grid
 * New: Customizable World Dots Hexagonal Grid
 * New: Paginated Markers list inside map editor
+* New: Media uploader inside infobox rich text editor
+* New: Heading tags inside infobox rich text editor
+* New: Custom colors for Routes
+* Update: Select Route stop-points with suggestions field
+* Update: Infobox opens automatically when a marker is selected from the search input
+* Update: Infobox closes automatically when its marker is no longer visible (search or cluster)
 * Update: Marker search now matches on title and infobox content, but suggestions show titles only
-* New: Infobox opens automatically when a marker is selected from the search input
-* New: Infobox closes automatically when its marker is no longer visible (search or cluster)
 * Update: Clustering disabled during active search for real marker positions
+* Update: Inherit search input font style from parent
 * Fix: Removed zoom-on-select to avoid elastic effect on first zoom-out
-* Update: Select Route stop-points with FormTokenField
 
 = 2.2.3 =
 * New: Export markers CSV from the Markers metabox to re-import into other maps/CPT

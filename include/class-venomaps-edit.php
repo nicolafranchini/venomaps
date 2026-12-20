@@ -288,7 +288,7 @@ class Venomaps_Edit {
 			<div class="wpol-form-group">
 				<strong><?php esc_html_e( 'Style', 'venomaps' ); ?></strong>
 				<div class="wpol-form-group">
-					<select name="venomaps_style" class="all-options">
+					<select name="venomaps_style" class="">
 					<?php
 					foreach ( $styles as $key => $value ) {
 						if ( isset( $value['url'] ) && strlen( $value['url'] ) ) {
@@ -316,7 +316,7 @@ class Venomaps_Edit {
 			<hr>
 
 			<?php
-			// --- BASemap VETTORIALE: impostazioni per-mappa ---
+			// --- Basemap VETTORIALE: impostazioni per-mappa ---
 			$vector_pattern       = get_post_meta( $post->ID, 'venomaps_vector_pattern', true );
 			$vector_land_color    = get_post_meta( $post->ID, 'venomaps_vector_land_color', true );
 			$vector_background_color = get_post_meta( $post->ID, 'venomaps_vector_background_color', true );
@@ -372,7 +372,7 @@ class Venomaps_Edit {
 
 					<div class="wpol-form-group vmap-vector-field-symbol_shape vmap-vector-shape-only">
 						<label><?php esc_html_e( 'Shape', 'venomaps' ); ?></label>
-						<select name="venomaps_vector_symbol_shape" class="all-options">
+						<select name="venomaps_vector_symbol_shape" class="">
 							<?php foreach ( $shape_options as $shape => $label ) : ?>
 								<option value="<?php echo esc_attr( $shape ); ?>" <?php selected( ( '' !== $vector_symbol_shape ) ? $vector_symbol_shape : $default_shape, $shape ); ?>><?php echo esc_html( $label ); ?></option>
 							<?php endforeach; ?>
@@ -381,7 +381,9 @@ class Venomaps_Edit {
 
 					<div class="wpol-form-group vmap-vector-field-symbol_size vmap-vector-shape-only">
 						<label><?php esc_html_e( 'Symbol size (px)', 'venomaps' ); ?></label>
-						<input type="number" name="venomaps_vector_symbol_size" class="all-options" min="1" max="6" value="<?php echo esc_attr( ! empty( $vector_symbol_size ) ? $vector_symbol_size : $default_size ); ?>">
+						<div>
+							<input type="number" name="venomaps_vector_symbol_size" class="" min="1" max="6" value="<?php echo esc_attr( ! empty( $vector_symbol_size ) ? $vector_symbol_size : $default_size ); ?>">
+						</div>
 					</div>
 
 					<div class="wpol-form-group vmap-vector-field-show_names vmap-vector-polygon-only">
@@ -429,8 +431,8 @@ class Venomaps_Edit {
 			<div><strong><?php esc_html_e( 'Center', 'venomaps' ); ?></strong> ( <?php esc_html_e( 'Latitude', 'venomaps' ); ?> / <?php esc_html_e( 'Longitude', 'venomaps' ); ?> )</div>
 			<div class="wpol-form-group">
 				<div class="vmap-flex vmap-flex-collapse-md">
-					<input class="all-options large-text" type="text" name="venomaps_lat" value="<?php echo esc_attr( $lat ); ?>">
-					<input class="all-options large-text" type="text" name="venomaps_lon" value="<?php echo esc_attr( $lon ); ?>">
+					<input class=" large-text" type="text" name="venomaps_lat" value="<?php echo esc_attr( $lat ); ?>">
+					<input class=" large-text" type="text" name="venomaps_lon" value="<?php echo esc_attr( $lon ); ?>">
 				</div>
 			</div>
 		</div>
@@ -530,6 +532,7 @@ class Venomaps_Edit {
 	<div class="vmaps-tablenav-pages tablenav-pages">
 		<div class="alignleft">
 			<select id="vmap-markers-per-page" name="venomaps_markers_per_page" class="vmap-markers-per-page" data-default="<?php echo esc_attr( $vmap_page_size ); ?>">
+				<option value="5"<?php selected( $vmap_page_size, 5 ); ?>>5</option>
 				<option value="10"<?php selected( $vmap_page_size, 10 ); ?>>10</option>
 				<option value="25"<?php selected( $vmap_page_size, 25 ); ?>>25</option>
 				<option value="50"<?php selected( $vmap_page_size, 50 ); ?>>50</option>

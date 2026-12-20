@@ -385,6 +385,7 @@
 	margin: 4px 0;
 	clear: both;
 	width: 100%;
+	flex: 1 1;
 }
 .venomaps-form-group{
 	display: flex;
@@ -536,6 +537,8 @@ textarea.vmap-form-control {
 }
 .vmap-flex-collapse{
 	flex-direction: row;
+	flex-wrap: wrap;
+	gap: 1em;
 }
 
 .vmap-flex-grow-1{
@@ -563,11 +566,11 @@ textarea.vmap-form-control {
 	}
 
 	.vmap-flex-collapse-md .vmap-marker-box-left{
-		width: 50%;
+		width: 40%;
 	}
 
 	.vmap-flex-collapse-md .vmap-marker-box-right{
-		width: 50%;
+		width: 60%;
 		padding-left: 1em;
 	}
 }
@@ -579,19 +582,17 @@ textarea.vmap-form-control {
 	}
 	.vmap-flex-collapse-md .vmap-marker-box-left,
 	.vmap-flex-collapse-lg .vmap-marker-box-left{
-		width: 50%;
+		width: 40%;
 	}
 
 	.vmap-flex-collapse-md .vmap-marker-box-right,
 	.vmap-flex-collapse-lg .vmap-marker-box-right{
-		width: 50%;
+		width: 60%;
 		padding-left: 1em;
 	}
 }
 
 @media only screen and (min-width: 1200px) {
-
-
 	.vmap-flex-collapse-md,
 	.vmap-flex-collapse-lg,
 	.vmap-flex-collapse-xl{
@@ -601,13 +602,13 @@ textarea.vmap-form-control {
 	.vmap-flex-collapse-md .vmap-marker-box-left,
 	.vmap-flex-collapse-lg .vmap-marker-box-left,
 	.vmap-flex-collapse-xl .vmap-marker-box-left{
-		width: 50%;
+		width: 40%;
 	}
 
 	.vmap-flex-collapse-md .vmap-marker-box-right,
 	.vmap-flex-collapse-lg .vmap-marker-box-right,
 	.vmap-flex-collapse-xl .vmap-marker-box-right{
-		width: 50%;
+		width: 60%;
 		padding-left: 1em;
 	}
 }
@@ -697,18 +698,6 @@ textarea.vmap-form-control {
 .venomaps_marker_upload_btn{
 	cursor: pointer;
 }
-
-/*@media only screen and (min-width: 851px) {
-	.post-type-venomaps #side-sortables{
-		height: 100%;
-	  position: absolute;
-	}
-	#venomaps_geolocation_box{
-		position: sticky;
-	  top: 0;
-	}
-}
-*/
 .vmap-marker-row, 
 .vmap-route-row{
 	border-bottom: 1px solid rgba(100,100,100,0.2);
@@ -753,7 +742,7 @@ textarea.vmap-form-control {
 }
 .vmap-modal-dialog{
 	width: 80%;
-	max-width: 800px;
+	max-width: 960px;
 	max-height: 75vh;
 	background-color: #fff;
 	padding: 1rem;
@@ -826,6 +815,7 @@ textarea.vmap-form-control {
 }
 .vmap-route-stops-select{
 	width: 100%;
+	flex: 1 1;
 }
 .vmap-route-stops-select label{
 	white-space: nowrap;
@@ -871,10 +861,11 @@ textarea.vmap-form-control {
 #vmap-marker-infobox {
 	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
 }
-#vmap-vector-settings label{
+#vmap-vector-settings label, .vmap-cluster-settings label{
 	display: inline-block;
 	margin-bottom: 4px;
 	margin-right: 4px;
+	white-space: nowrap;
 }
 .vmap-color-swatch-button{
 	width: 80px;
