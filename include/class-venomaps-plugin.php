@@ -1028,8 +1028,6 @@ class Venomaps_Plugin {
 			$global_default_size  = isset( $venomaps_options['default_size'] ) ? $venomaps_options['default_size'] : '30';
 			$global_default_color = isset( $venomaps_options['default_color'] ) ? $venomaps_options['default_color'] : '#000000';
 
-			$marker_list = '<datalist id="vmap-suggestions-' . $html_map_id . '">';
-
 			$marker_index = 0;
 
 			foreach ( $marker_settings as $marker ) {
@@ -1062,7 +1060,7 @@ class Venomaps_Plugin {
 				$marker_data['lon'] = $marker['lon'];
 				$marker_data['size'] = $marker_size;
 				$marker_data['title'] = isset( $marker['title'] ) ? sanitize_text_field( $marker['title'] ) : '';
-				$marker_data['infobox_text'] = isset( $marker['infobox'] ) ? strip_tags( $marker['infobox'] ) : '';
+				$marker_data['infobox_text'] = isset( $marker['infobox'] ) ? wp_strip_all_tags( $marker['infobox'] ) : '';
 
 				$infobox_open = 1 === $marker['infobox_open'] ? ' was-open' : ' infobox-closed';
 
@@ -1074,23 +1072,16 @@ class Venomaps_Plugin {
 					$markers_output .= '<div class="wpol-infolabel">' . wp_kses_post( $infobox ) . '</div>';
 					$markers_output .= '<div class="wpol-arrow"></div><div class="wpol-infopanel-close"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" class="bi bi-x" viewBox="0 0 16 16"><path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/></svg></div></div>';
 				}
-				// Suggestions nel datalist: solo i titoli dei marker (UI pulita, DRY).
-				$title = isset( $marker['title'] ) && strlen( $marker['title'] ) ? sanitize_text_field( $marker['title'] ) : '';
-				if ( '' !== $title ) {
-					$cut_string = 64;
-					$threedots = strlen( $title ) > $cut_string ? '...' : '';
-					$marker_list .= '<option value="' . esc_attr( $title ) . '">' . esc_html( substr( $title, 0, $cut_string ) ) . $threedots . '</option>';
-				}
+
 				$markers_output .= '<div class="wpol-infomarker" data-paneltarget="' . $html_map_id . '_' . $key . '" data-marker=\'' . wp_json_encode( $marker_data ) . '\' id="infomarker_' . $html_map_id . '_' . $key . '"><img src="' . $marker_data['icon'] . '" style="height: ' . $marker_size . 'px; opacity:0.2"></div>';
 
 				$marker_index++;
 			}
-			$marker_list .= '</datalist>';
 		}
 
 		if ( $search && $infobox_index > 1 ) {
 			$map_navbar .= '<div class="vmap-input-group">';
-			$map_navbar .= '<div class="vmap-flex-grow"><input type="text" utocomplete="off" class="venomaps-search venomaps-form-control" list="vmap-suggestions-' . $html_map_id . '" id="search-venomap-' . $html_map_id . '" placeholder="' . __( 'Search', 'venomaps' ) . '"></div>';
+			$map_navbar .= '<div class="vmap-flex-grow"><input type="text" utocomplete="off" class="venomaps-search venomaps-form-control" id="search-venomap-' . $html_map_id . '" placeholder="' . __( 'Search', 'venomaps' ) . '"></div>';
 			$map_navbar .= '<div class="vmap-input-group-text"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg></div>';
 
 			if ( $destination_coords ) {
@@ -1110,8 +1101,6 @@ class Venomaps_Plugin {
 
 		$output .= '<div class="venomaps-get-attribution">' . $attribution . '</div>';
 		$output .= '</div>';
-
-		$output .= $marker_list;
 		$output .= '</div>';
 
 		return $output;

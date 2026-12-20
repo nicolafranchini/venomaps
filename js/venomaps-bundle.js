@@ -51698,52 +51698,8 @@ var venomaps = (function () {
               });
 
           // --- STILI PERCORSI ---
-          const primaryRouteStyle = new Style({ stroke: new Stroke({ color: '#009CD7', width: 7, lineCap: 'round' }) });
-          const alternativeRouteStyle = new Style({ stroke: new Stroke({ color: '#86B9D4', width: 5, lineCap: 'round' }) });
-
-          const buildInstruction = (maneuver) => {
-              let instruction = '';
-              const type = maneuver.type;
-              const modifier = maneuver.modifier;
-
-              switch (type) {
-                  case 'depart': instruction = 'Parti'; break;
-                  case 'arrive': instruction = 'Sei arrivato a destinazione'; break;
-                  case 'merge': instruction = 'Immettiti'; break;
-                  case 'turn':
-                  case 'fork':
-                  case 'end of road':
-                      switch (modifier) {
-                          case 'right': instruction = 'Gira a destra'; break;
-                          case 'left': instruction = 'Gira a sinistra'; break;
-                          case 'slight right': instruction = 'Svolta leggermente a destra'; break;
-                          case 'slight left': instruction = 'Svolta leggermente a sinistra'; break;
-                          case 'sharp right': instruction = 'Svolta a gomito a destra'; break;
-                          case 'sharp left': instruction = 'Svolta a gomito a sinistra'; break;
-                          case 'straight': instruction = 'Continua dritto'; break;
-                          case 'uturn': instruction = 'Fai un\'inversione a U'; break;
-                      }
-                      if (type === 'fork') instruction = instruction.replace('Gira', 'Tieni');
-                      break;
-                  case 'new name': instruction = 'Continua dritto'; break;
-                  case 'continue': instruction = `Continua su ${modifier}`; break;
-                  case 'roundabout': instruction = `Alla rotonda, prendi la ${maneuver.exit}ª uscita`; break;
-                  case 'rotary': instruction = `Entra nella rotatoria e prendi la ${maneuver.exit}ª uscita`; break;
-                  default: instruction = `${type} ${modifier || ''}`; break;
-              }
-              return instruction.charAt(0).toUpperCase() + instruction.slice(1);
-          };
-
-          const logDirections = (route, title = 'Indicazioni') => {
-              if (!route || !route.legs) return;
-              Math.round(route.duration / 60);
-              (route.distance / 1000).toFixed(2);
-              route.legs[0].steps.forEach((step, index) => {
-                  (step.distance / 1000).toFixed(2);
-                  step.name ? `su ${step.name}` : '';
-                  buildInstruction(step.maneuver);
-              });
-          };
+          new Style({ stroke: new Stroke({ color: '#009CD7', width: 7, lineCap: 'round' }) });
+          new Style({ stroke: new Stroke({ color: '#86B9D4', width: 5, lineCap: 'round' }) });
 
           const setUpData = () => {
               const wrapoverlay = mapblock.querySelector('#wrap-overlay-' + mapid);
@@ -51872,13 +51828,133 @@ var venomaps = (function () {
               }
           };
 
-          const updateSearch = (term) => {
+          /* Search suggestion */
+          let searchInputEl = null;
+          let searchWrap = null;
+          let searchDropdown = null;
+          let currentSuggestions = [];
+          let activeSuggestionIndex = -1;
+
+          const closeSuggestions = () => {
+              if (!searchDropdown || !searchInputEl) return;
+              searchDropdown.hidden = true;
+              searchDropdown.replaceChildren();
+              currentSuggestions = [];
+              activeSuggestionIndex = -1;
+              searchInputEl.setAttribute('aria-expanded', 'false');
+          };
+
+          const updateActiveSuggestion = () => {
+              if (!searchDropdown) return;
+              searchDropdown.querySelectorAll('.venomaps-search-option').forEach((item, idx) => {
+                  const isActive = idx === activeSuggestionIndex;
+                  item.classList.toggle('is-active', isActive);
+                  item.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                  if (isActive) item.scrollIntoView({ block: 'nearest' });
+              });
+          };
+
+          const selectSuggestion = (feature) => {
+              if (!searchInputEl) return;
+              const title = feature.get('title') || '';
+              searchInputEl.value = title;
+              closeSuggestions();
+              updateSearch(title, feature);
+          };
+
+          const renderSuggestions = (features) => {
+              if (!searchDropdown || !searchInputEl) return;
+
+              const withTitle = features.filter((f) => (f.get('title') || '').trim() !== '');
+              if (withTitle.length === 0) {
+                  closeSuggestions();
+                  return;
+              }
+
+              currentSuggestions = withTitle;
+              activeSuggestionIndex = -1;
+
+              const fragment = document.createDocumentFragment();
+              withTitle.forEach((feature) => {
+                  const li = document.createElement('li');
+                  li.className = 'venomaps-search-option';
+                  li.setAttribute('role', 'option');
+                  li.setAttribute('aria-selected', 'false');
+                  li.textContent = feature.get('title');
+                  li.addEventListener('click', (e) => {
+                      e.stopPropagation();
+                      selectSuggestion(feature);
+                  });
+                  fragment.appendChild(li);
+              });
+
+              searchDropdown.replaceChildren(fragment);
+              searchDropdown.hidden = false;
+              searchInputEl.setAttribute('aria-expanded', 'true');
+          };
+
+          const initSearchDropdown = (input) => {
+              searchInputEl = input;
+              input.removeAttribute('list');
+              input.setAttribute('autocomplete', 'off');
+              input.setAttribute('role', 'combobox');
+              input.setAttribute('aria-autocomplete', 'list');
+              input.setAttribute('aria-expanded', 'false');
+
+              searchWrap = document.createElement('div');
+              searchWrap.className = 'venomaps-search-wrap';
+              input.parentNode.insertBefore(searchWrap, input);
+              searchWrap.appendChild(input);
+
+              searchDropdown = document.createElement('ul');
+              searchDropdown.className = 'venomaps-search-results';
+              searchDropdown.setAttribute('role', 'listbox');
+              searchDropdown.hidden = true;
+              searchWrap.appendChild(searchDropdown);
+
+              input.addEventListener('focus', () => {
+                  if (input.value.trim().length > 0) {
+                      const matching = [];
+                      markersSource.forEachFeature((f) => {
+                          if (f.get('is_matching_search')) matching.push(f);
+                      });
+                      renderSuggestions(matching);
+                  }
+              });
+
+              input.addEventListener('keydown', (e) => {
+                  if (searchDropdown.hidden || currentSuggestions.length === 0) return;
+
+                  if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      activeSuggestionIndex = (activeSuggestionIndex + 1) % currentSuggestions.length;
+                      updateActiveSuggestion();
+                  } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      activeSuggestionIndex = (activeSuggestionIndex - 1 + currentSuggestions.length) % currentSuggestions.length;
+                      updateActiveSuggestion();
+                  } else if (e.key === 'Enter' && activeSuggestionIndex >= 0 && currentSuggestions[activeSuggestionIndex]) {
+                      e.preventDefault();
+                      selectSuggestion(currentSuggestions[activeSuggestionIndex]);
+                  } else if (e.key === 'Escape') {
+                      closeSuggestions();
+                  }
+              });
+
+              document.addEventListener('click', (e) => {
+                  if (!searchDropdown.hidden && !searchWrap.contains(e.target)) {
+                      closeSuggestions();
+                  }
+              });
+          };
+
+          const updateSearch = (term, selectedFeature = null) => {
 
               const normalizedSearchTerm = term.toLowerCase().replace(/\s+/g, ' ').trim();
               const hasTerm = normalizedSearchTerm.length > 0;
 
               let featuresToShow = [];
-              let exactMatchFeature = null;
+              let exactMatchFeature = selectedFeature;
 
               markersSource.forEachFeature((feature) => {
                   let isVisible = true;
@@ -51896,20 +51972,26 @@ var venomaps = (function () {
                       panel.classList.remove('was-open');
                   }
 
-                  // Match esatto sul titolo: usato per aprire l'infobox del marker selezionato dal datalist
-                  const title = feature.get('title') || '';
-                  if (title.toLowerCase() === normalizedSearchTerm) {
-                      exactMatchFeature = feature;
+                  // Match esatto sul titolo (solo se non già selezionato dalla tendina)
+                  if (!exactMatchFeature && hasTerm) {
+                      const title = feature.get('title') || '';
+                      if (title.toLowerCase() === normalizedSearchTerm) {
+                          exactMatchFeature = feature;
+                      }
                   }
               });
 
+              if (hasTerm && !selectedFeature) {
+                  renderSuggestions(featuresToShow);
+              } else {
+                  closeSuggestions();
+              }
               // Durante la ricerca disattivo il clustering così i marker matching
               // sono mostrati alla posizione reale (non raggruppati in cluster).
               // Quando il termine viene cancellato, ripristino il clustering.
               if (!disable_clusters) {
                   clusterSource.setDistance(hasTerm ? 0 : 50);
               }
-
 
               // Se c'è un match esatto sul titolo, sposto solo il centro della mappa sul marker
               // senza toccare lo zoom corrente (soluzione B: niente effetto elastico al primo zoom-out).
@@ -51928,57 +52010,67 @@ var venomaps = (function () {
                       panelContainer.style.zIndex = String(nextPanelZ++);
                   }
               } else if (normalizedSearchTerm.length > 2 && featuresToShow.length > 0) {
-                  // Zoom sui risultati di ricerca (solo se termine significativo e nessun match esatto)
-                  const tempSource = new VectorSource({ features: featuresToShow });
-                  map.getView().fit(tempSource.getExtent(), { duration: 500, padding: [100, 100, 100, 100], maxZoom: 15 });
+                  // Riposiziona la mappa e fa zoom-out solo se necessario per contenere
+                  // i risultati, senza mai fare zoom-in rispetto allo zoom attuale.
+                  const extent = createEmpty();
+                  featuresToShow.forEach((feature) => {
+                      extend$1(extent, feature.getGeometry().getExtent());
+                  });
+
+                  const view = map.getView();
+                  view.fit(extent, {
+                      duration: 500,
+                      padding: [100, 100, 100, 100],
+                      minResolution: view.getResolution(),
+                  });
               }
           };
 
-          const getDirections = async () => {
-              if (!('geolocation' in navigator)) return;
-              const button = document.getElementById('get-directions-' + mapid);
-              button.disabled = true;
-              button.textContent = 'Trovo la posizione...';
+          // const getDirections = async () => {
+          //     if (!('geolocation' in navigator)) return;
+          //     const button = document.getElementById('get-directions-' + mapid);
+          //     button.disabled = true;
+          //     button.textContent = 'Trovo la posizione...';
 
-              navigator.geolocation.getCurrentPosition(async (position) => {
-                  geolocationRouteSource.clear();
-                  const userLon = position.coords.longitude;
-                  const userLat = position.coords.latitude;
-                  const userMarker = new Feature({ geometry: new Point(fromLonLat([userLon, userLat])) });
-                  userMarker.setStyle(new Style({ image: new CircleStyle({ radius: 8, fill: new Fill({ color: '#2a6fdb' }), stroke: new Stroke({ color: '#ffffff', width: 2 }) }) }));
-                  geolocationRouteSource.addFeature(userMarker);
+          //     navigator.geolocation.getCurrentPosition(async (position) => {
+          //         geolocationRouteSource.clear();
+          //         const userLon = position.coords.longitude;
+          //         const userLat = position.coords.latitude;
+          //         const userMarker = new Feature({ geometry: new Point(fromLonLat([userLon, userLat])) });
+          //         userMarker.setStyle(new Style({ image: new Circle({ radius: 8, fill: new Fill({ color: '#2a6fdb' }), stroke: new Stroke({ color: '#ffffff', width: 2 }) }) }));
+          //         geolocationRouteSource.addFeature(userMarker);
                   
-                  button.textContent = 'Calcolo il percorso...';
-                  const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${userLon},${userLat};${destination.lon},${destination.lat}?overview=full&geometries=geojson&alternatives=true&steps=true`;
+          //         button.textContent = 'Calcolo il percorso...';
+          //         const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${userLon},${userLat};${destination.lon},${destination.lat}?overview=full&geometries=geojson&alternatives=true&steps=true`;
 
-                  try {
-                      const response = await fetch(osrmUrl);
-                      const data = await response.json();
-                      if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) throw new Error('No routes');
+          //         try {
+          //             const response = await fetch(osrmUrl);
+          //             const data = await response.json();
+          //             if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) throw new Error('No routes');
 
-                      data.routes.forEach((route, index) => {
-                          const routeGeometry = new LineString(route.geometry.coordinates).transform('EPSG:4326', 'EPSG:3857');
-                          const routeFeature = new Feature({ geometry: routeGeometry });
-                          routeFeature.set('route_data', route);
-                          routeFeature.set('is_geolocation_route', true);
-                          routeFeature.setStyle(index === 0 ? primaryRouteStyle : alternativeRouteStyle);
-                          geolocationRouteSource.addFeature(routeFeature);
-                      });
+          //             data.routes.forEach((route, index) => {
+          //                 const routeGeometry = new LineString(route.geometry.coordinates).transform('EPSG:4326', 'EPSG:3857');
+          //                 const routeFeature = new Feature({ geometry: routeGeometry });
+          //                 routeFeature.set('route_data', route);
+          //                 routeFeature.set('is_geolocation_route', true);
+          //                 routeFeature.setStyle(index === 0 ? primaryRouteStyle : alternativeRouteStyle);
+          //                 geolocationRouteSource.addFeature(routeFeature);
+          //             });
 
-                      logDirections(data.routes[0], 'Indicazioni dalla tua posizione');
-                      map.getView().fit(geolocationRouteSource.getExtent(), { padding: [50, 50, 50, 50], duration: 1000 });
-                  } catch (error) {
-                      alert('Impossibile calcolare il percorso.');
-                  } finally {
-                      button.disabled = false;
-                      button.textContent = 'Get Directions';
-                  }
-              }, () => {
-                  alert('Posizione non disponibile.');
-                  button.disabled = false;
-                  button.textContent = 'Get Directions';
-              });
-          };
+          //             logDirections(data.routes[0], 'Indicazioni dalla tua posizione');
+          //             map.getView().fit(geolocationRouteSource.getExtent(), { padding: [50, 50, 50, 50], duration: 1000 });
+          //         } catch (error) {
+          //             alert('Impossibile calcolare il percorso.');
+          //         } finally {
+          //             button.disabled = false;
+          //             button.textContent = 'Get Directions';
+          //         }
+          //     }, () => {
+          //         alert('Posizione non disponibile.');
+          //         button.disabled = false;
+          //         button.textContent = 'Get Directions';
+          //     });
+          // };
 
           // --- ESECUZIONE ---
           const overlays = setUpData();
@@ -52044,6 +52136,7 @@ var venomaps = (function () {
 
           const searchInput = mapblock.querySelector(".venomaps-search");
           if (searchInput) {
+              initSearchDropdown(searchInput);
               let searchTimer = null;
               const runSearch = (value) => {
                   clearTimeout(searchTimer);
@@ -52051,13 +52144,13 @@ var venomaps = (function () {
               };
               searchInput.addEventListener("input", (e) => runSearch(e.target.value));
               // La selezione da <datalist> su alcuni browser scatena change anziché input
-              searchInput.addEventListener("change", (e) => runSearch(e.target.value));
+              // searchInput.addEventListener("change", (e) => runSearch(e.target.value));
           }
 
-          const directionsButton = document.getElementById('get-directions-' + mapid);
-          if (directionsButton && destination) {
-              directionsButton.addEventListener('click', getDirections);
-          }
+          // const directionsButton = document.getElementById('get-directions-' + mapid);
+          // if (directionsButton && destination) {
+          //     directionsButton.addEventListener('click', getDirections);
+          // }
 
           map.on('click', (event) => {
               if (routeInfoOverlay) {

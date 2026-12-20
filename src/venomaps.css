@@ -196,3 +196,38 @@ input.venomaps-form-control::placeholder {
   width: 1em;
   height: 1em;
 }
+
+.venomaps-search-wrap {
+    position: relative;
+}
+
+.venomaps-search-results {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 1000;
+    margin: 4px 0 0;
+    padding: 4px 0;
+    list-style: none;
+    background: #fff;
+    border: 1px solid #d0d5dd;
+    border-radius: 6px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+.venomaps-search-option {
+    padding: 8px 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.venomaps-search-option:hover,
+.venomaps-search-option.is-active {
+    background: #f2f4f7;
+}
+
