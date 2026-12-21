@@ -7,7 +7,7 @@
  * Plugin Name: VenoMaps
  * Plugin URI: https://veno.es/venomaps
  * Description: The fast, privacy-friendly Google Maps alternative. Create custom Geo Maps and markers using OpenStreetMap and OpenLayers, requiring no API keys for default styles.
- * Version: 2.2.4
+ * Version: 2.3.0
  * Author: Nicola Franchini
  * Author URI: https://veno.es
  * Text Domain: venomaps
@@ -19,7 +19,7 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
-define( 'VENOMAPS_VERSION', '2.2.4' );
+define( 'VENOMAPS_VERSION', '2.3.0' );
 
 // --- Controllo versione PHP ---
 if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {

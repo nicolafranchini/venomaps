@@ -34,13 +34,14 @@
             zoom_scroll: { type: 'boolean', default: false },
             zoom_markers: { type: 'boolean', default: false },
             search: { type: 'boolean', default: false },
+            search_placeholder: { type: 'string', default: '' },
             disable_clusters: { type: 'boolean', default: false }
         },
 
         edit: function( props ) {
             const blockProps = useBlockProps();
             const { attributes, setAttributes } = props;
-            const { map_id, height, height_um, zoom, zoom_scroll, zoom_markers, search, disable_clusters } = attributes;
+            const { map_id, height, height_um, zoom, zoom_scroll, zoom_markers, search, search_placeholder, disable_clusters } = attributes;
 
             return [
                 el(
@@ -99,10 +100,15 @@
                             onChange: (value) => setAttributes({zoom_scroll: value}),
                         }),
                         el( ToggleControl, {
-                            label: venomapsBlockVars.i18n.search,
+                            label: venomapsBlockVars.i18n.search || 'Search',
                             checked: search,
                             onChange: (value) => setAttributes({search: value}),
                         }),
+                        search ? el( TextControl, {
+                            label: venomapsBlockVars.i18n.search_placeholder || 'Search placeholder',
+                            value: search_placeholder,
+                            onChange: (value) => setAttributes({search_placeholder: value}),
+                        }) : null,
                         el( ToggleControl, {
                             label: venomapsBlockVars.i18n.disable_clusters || 'Disable clusters',
                             checked: disable_clusters,
@@ -118,10 +124,33 @@
             const search_val = attributes.search ? 1 : 0;
             const zoom_markers_val = attributes.zoom_markers ? 1 : 0;
             const disable_clusters_val = attributes.disable_clusters ? 1 : 0;
+            const search_placeholder_val = attributes.search_placeholder ? attributes.search_placeholder.replace(/"/g, '&quot;') : '';
             
-            return '[venomap id="' + attributes.map_id + '" height="' + attributes.height + attributes.height_um + '" zoom="' + attributes.zoom + '" zoom_markers="' + zoom_markers_val + '" scroll="' + scroll_val + '" search="' + search_val + '" disable_clusters="' + disable_clusters_val + '"]';
+            return '[venomap id="' + attributes.map_id + '" height="' + attributes.height + attributes.height_um + '" zoom="' + attributes.zoom + '" zoom_markers="' + zoom_markers_val + '" scroll="' + scroll_val + '" search="' + search_val + '" search_placeholder="' + search_placeholder_val + '" disable_clusters="' + disable_clusters_val + '"]';
         },
         deprecated: [
+            {
+                attributes: {
+                    map_id: { type: 'string', default: '' },
+                    height: { type: 'string', default: '500' },
+                    height_um: { type: 'string', default: 'px' },
+                    zoom: { type: 'string', default: '12' },
+                    zoom_scroll: { type: 'boolean', default: false },
+                    zoom_markers: { type: 'boolean', default: false },
+                    search: { type: 'boolean', default: false },
+                    disable_clusters: { type: 'boolean', default: false }
+                },
+
+                save: function (props) {
+                    const { attributes } = props;
+                    const scroll_val = attributes.zoom_scroll ? 1 : 0;
+                    const search_val = attributes.search ? 1 : 0;
+                    const zoom_markers_val = attributes.zoom_markers ? 1 : 0;
+                    const disable_clusters_val = attributes.disable_clusters ? 1 : 0;
+                    
+                    return '[venomap id="' + attributes.map_id + '" height="' + attributes.height + attributes.height_um + '" zoom="' + attributes.zoom + '" zoom_markers="' + zoom_markers_val + '" scroll="' + scroll_val + '" search="' + search_val + '" disable_clusters="' + disable_clusters_val + '"]';
+                },
+            },
             {
                 attributes: {
                     map_id: { type: 'string', default: '' },

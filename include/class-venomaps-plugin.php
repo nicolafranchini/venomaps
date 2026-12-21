@@ -57,7 +57,7 @@ class Venomaps_Plugin {
 			'sanitize' => 'esc_attr',
 		),
 		'size'         => array(
-			'default' => '40',
+			'default' => '24',
 			'sanitize' => 'absint',
 		),
 		'icon' => array(
@@ -684,23 +684,52 @@ class Venomaps_Plugin {
 	}
 
 	/**
-	 * Parse CSV
+	 * Parse CSV from WordPress Media Library.
 	 *
-	 * @param string $file      url of the file.
-	 * @param string $delimiter url delimiter , or ;.
+	 * @param string $file      URL of the media file.
+	 * @param string $delimiter CSV delimiter , or ;.
 	 *
 	 * @return array|false
 	 */
 	public function parse_csv( $file, $delimiter ) {
-		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Justification: WP_Filesystem does not support remote HTTP URLs natively; the file arrives as attachment.url from the Media Manager, requiring allow_url_fopen via fopen().
-		$handle = fopen( $file, 'r' );
+		if ( empty( $file ) || ! filter_var( $file, FILTER_VALIDATE_URL ) ) {
+			return false;
+		}
+
+		$local_path    = false;
+		$attachment_id = attachment_url_to_postid( $file );
+
+		if ( $attachment_id ) {
+			$local_path = get_attached_file( $attachment_id );
+		} else {
+			// Fallback nel caso l'URL usi uno schema diverso (http vs https) rispetto al sito.
+			$upload_dir = wp_upload_dir();
+			$base_url   = preg_replace( '#^https?://#', '', $upload_dir['baseurl'] );
+			$clean_file = preg_replace( '#^https?://#', '', $file );
+
+			if ( ! empty( $base_url ) && 0 === strpos( $clean_file, $base_url ) ) {
+				$candidate = $upload_dir['basedir'] . substr( $clean_file, strlen( $base_url ) );
+				$real_base = realpath( $upload_dir['basedir'] );
+				$real_file = realpath( $candidate );
+
+				if ( $real_base && $real_file && 0 === strpos( $real_file, $real_base ) ) {
+					$local_path = $real_file;
+				}
+			}
+		}
+
+		if ( ! $local_path || ! is_file( $local_path ) || ! is_readable( $local_path ) ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Justification: Streaming local CSV file from the Media Library line by line using fgetcsv().
+		$handle = fopen( $local_path, 'r' );
 		if ( ! $handle ) {
 			return false;
 		}
-		$parsed = array();
 
 		// Leggiamo l'intestazione.
-		$header = fgetcsv( $handle, null, $delimiter );
+		$header = fgetcsv( $handle, 0, $delimiter );
 		if ( ! $header ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 			fclose( $handle );
@@ -713,31 +742,28 @@ class Venomaps_Plugin {
 			$header[0] = ltrim( $header[0], "\xEF\xBB\xBF" );
 		}
 
-		// 1. Verifica la presenza dei campi obbligatori
-		if ( ! in_array( 'lat', $header ) || ! in_array( 'lon', $header ) ) {
+		// 1. Verifica la presenza dei campi obbligatori.
+		if ( ! in_array( 'lat', $header, true ) || ! in_array( 'lon', $header, true ) ) {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 			fclose( $handle );
 			return false;
 		}
 
-		// 2. Prepariamo una mappa: colonna_csv => indice
-		// Questo ci serve per sapere quale colonna del CSV corrisponde a quale chiave
+		// 2. Prepariamo una mappa: colonna_csv => indice.
 		$header_map = array_flip( $header );
-		$parsed = array();
-		$schema = $this->get_field_schema();
+		$parsed     = array();
+		$schema     = $this->get_field_schema();
 
-		while ( ( $row = fgetcsv( $handle, null, $delimiter ) ) !== false ) {
+		while ( ( $row = fgetcsv( $handle, 0, $delimiter ) ) !== false ) {
 			$item = array();
-			// Estrai solo le chiavi definite nel tuo schema.
 			foreach ( $schema as $key => $config ) {
-				// Se esiste nel CSV lo prende, altrimenti usa il default dello schema.
-				$index = isset( $header_map[ $key ] ) ? $header_map[ $key ] : null;
-				$val = ( null !== $index && isset( $row[ $index ] ) ) ? $row[ $index ] : '';
-
+				$index        = isset( $header_map[ $key ] ) ? $header_map[ $key ] : null;
+				$val          = ( null !== $index && isset( $row[ $index ] ) ) ? $row[ $index ] : '';
 				$item[ $key ] = ( '' !== $val ) ? $val : $config['default'];
 			}
 			$parsed[] = $item;
 		}
+
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Justification: Closing the file handle opened with fopen() above.
 		fclose( $handle );
 		return $parsed;
@@ -792,8 +818,9 @@ class Venomaps_Plugin {
 				'zoom_scroll'       => __( 'Mouse wheel zoom', 'venomaps' ),
 				'auto_fit_map'       => __( 'Auto-fit Map', 'venomaps' ),
 				'initial_zoom'      => __( 'Initial zoom', 'venomaps' ),
-				'search'            => __( 'Search markers', 'venomaps' ),
+				'search'            => __( 'Search', 'venomaps' ),
 				'disable_clusters'  => __( 'Disable clusters', 'venomaps' ),
+				'search_placeholder'  => __( 'Search placeholder', 'venomaps' ),
 			),
 		);
 
@@ -907,6 +934,7 @@ class Venomaps_Plugin {
 				'zoom_markers' => 0,
 				'disable_clusters' => 0,
 				'vector_fit_center' => 0,
+				'search_placeholder' => '',
 				// 'tags' => '',
 			),
 			$atts
@@ -923,6 +951,7 @@ class Venomaps_Plugin {
 		$map_height = strlen( $height ) ? $height : '500px';
 		$cluster_color = esc_attr( $args['cluster_color'] );
 		$cluster_bg = esc_attr( $args['cluster_bg'] );
+		$search_placeholder = esc_html( $args['search_placeholder'] );
 
 		// Il post meta salvato per la singola mappa prevale sugli attributi dello shortcode.
 		$cluster_bg_meta    = sanitize_hex_color( get_post_meta( $map_id, 'venomaps_cluster_bg', true ) );
@@ -1070,18 +1099,18 @@ class Venomaps_Plugin {
 
 					$markers_output .= '<div class="wpol-infopanel' . $infobox_open . '" id="infopanel_' . $html_map_id . '_' . $key . '" >';
 					$markers_output .= '<div class="wpol-infolabel">' . wp_kses_post( $infobox ) . '</div>';
-					$markers_output .= '<div class="wpol-arrow"></div><div class="wpol-infopanel-close"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" class="bi bi-x" viewBox="0 0 16 16"><path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/></svg></div></div>';
+					$markers_output .= '<div class="wpol-arrow"></div><div class="wpol-infopanel-close"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></div></div>';
 				}
 
-				$markers_output .= '<div class="wpol-infomarker" data-paneltarget="' . $html_map_id . '_' . $key . '" data-marker=\'' . wp_json_encode( $marker_data ) . '\' id="infomarker_' . $html_map_id . '_' . $key . '"><img src="' . $marker_data['icon'] . '" style="height: ' . $marker_size . 'px; opacity:0.2"></div>';
+				$markers_output .= '<div class="wpol-infomarker" data-paneltarget="' . $html_map_id . '_' . $key . '" data-marker=\'' . wp_json_encode( $marker_data ) . '\' id="infomarker_' . $html_map_id . '_' . $key . '"></div>';
 
 				$marker_index++;
 			}
 		}
 
 		if ( $search && $infobox_index > 1 ) {
-			$map_navbar .= '<div class="vmap-input-group">';
-			$map_navbar .= '<div class="vmap-flex-grow"><input type="text" utocomplete="off" class="venomaps-search venomaps-form-control" id="search-venomap-' . $html_map_id . '" placeholder="' . __( 'Search', 'venomaps' ) . '"></div>';
+			$map_navbar .= '<div class="vmap-input-group vmap-search-component">';
+			$map_navbar .= '<div class="vmap-flex-grow"><input type="text" utocomplete="off" class="venomaps-search venomaps-form-control" id="search-venomap-' . $html_map_id . '" placeholder="' . esc_html( $search_placeholder ) . '"></div>';
 			$map_navbar .= '<div class="vmap-input-group-text"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg></div>';
 
 			if ( $destination_coords ) {

@@ -593,7 +593,7 @@ class Venomaps_Edit {
 							<div class="wpol-form-group">
 								<strong><?php esc_html_e( 'Size', 'venomaps' ); ?></strong>
 							</div>
-							<input type="range" name="" class="vmap-modal-get-size vmap-icon-set-size vmap-form-range" min="30" max="100">
+							<input type="range" name="" class="vmap-modal-get-size vmap-icon-set-size vmap-form-range" min="16" max="80">
 						</div>
 
 						<div class="vmap-color-component">

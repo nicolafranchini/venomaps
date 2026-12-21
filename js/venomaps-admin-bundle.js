@@ -51827,7 +51827,7 @@
   	            const coordinates = fromLonLat([cleanLon, cleanLat]);
   	            const feature = new Feature({ geometry: new Point(coordinates) });
 
-  	            const markerSize = parseFloat(data.size) || 30;
+  	            const markerSize = parseFloat(data.size) || 24;
   	            const markerColor = normalizeHexColor(data.color, '#000000');
   	            let markerImage;
   	            if (data.icon) {
@@ -52050,7 +52050,7 @@
   	 * Colori di default usati come fallback quando una route non ha ancora un colore salvato.
   	 * Allineati alla palette usata sul frontend (src/venomaps.js).
   	 */
-  	function drawSavedRoutesOnLoad() {
+  	function drawSavedRoutesOnLoad(fitView = true) {
   		if (!previewRouteLayer || !preview_map) {
   			return;
   		}
@@ -52100,7 +52100,7 @@
   			}
   		});
 
-  		if (featuresExist && routeSource.getFeatures().length > 0) {
+  		if (featuresExist && routeSource.getFeatures().length > 0 && fitView) {
   			const extent = routeSource.getExtent();
   			if (extent && extent[0] < Infinity) {
   				preview_map.getView().fit(extent, { padding: [40, 40, 40, 40], duration: 300, maxZoom: 16 });
@@ -52118,7 +52118,7 @@
   			value: normalizeHexColor(input.value || '', routeDefaultColor(index)),
   			onChange: (color) => {
   				input.value = color;
-  				drawSavedRoutesOnLoad();
+  				drawSavedRoutesOnLoad(false);
   			}
   		});
   		if (instance) {
@@ -52509,20 +52509,12 @@
   			if (status) status.textContent = venomapsAdminVars.i18n.route_selected;
   		}
 
-  		// Adattamento vista senza crash se markersSource è vuoto
+  		// Adattamento vista: si centra solo sull'area della route in anteprima,
+  		// senza allargarsi a tutti i marker della mappa.
   		const routeExtent = routeSource.getExtent();
-  		let fitExtent = routeExtent;
 
-  		if (previewMarkersLayer) {
-  			const markersExtent = previewMarkersLayer.getSource().getExtent();
-  			if (markersExtent && markersExtent[0] < Infinity) {
-  				fitExtent = [...markersExtent];
-  				extend$1(fitExtent, routeExtent);
-  			}
-  		}
-
-  		if (fitExtent && fitExtent[0] < Infinity) {
-  			preview_map.getView().fit(fitExtent, { padding: [40, 40, 40, 40], duration: 400, maxZoom: 16 });
+  		if (routeExtent && routeExtent[0] < Infinity) {
+  			preview_map.getView().fit(routeExtent, { padding: [40, 40, 40, 40], duration: 400, maxZoom: 16 });
   		}
   		
   		routeClickListenerKey = preview_map.on('singleclick', function(e) {

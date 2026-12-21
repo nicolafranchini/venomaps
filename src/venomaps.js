@@ -175,16 +175,31 @@ const VenoMaps = {
         const alternativeRouteStyle = new Style({ stroke: new Stroke({ color: '#86B9D4', width: 5, lineCap: 'round' }) });
 
         // --- FUNZIONI HELPER INTERNE ---
-        const closepanels = (thispanel = false) => {
-            if (thispanel && !thispanel.classList.contains('infobox-closed')) {
-                thispanel.classList.add('was-open', 'infobox-closed');
-            }
+        const getPanelContainer = (panel) => panel.closest('.ol-overlay-container') || panel.parentElement;
+
+        const closePanel = (panel) => {
+            if (!panel) return;
+            const container = getPanelContainer(panel);
+            if (container) container.classList.add('infobox-closed');
         };
 
-        const openpanels = (thispanel = false) => {
-            if (thispanel && thispanel.classList.contains('was-open')) {
-                thispanel.classList.remove('infobox-closed');
+        const openPanel = (panel) => {
+            if (!panel) return;
+            const container = getPanelContainer(panel);
+            if (container) {
+                container.classList.remove('infobox-closed');
+                container.style.zIndex = String(nextPanelZ++);
             }
+            animatePanelOpen(panel);
+        };
+
+        const animatePanelOpen = (panel) => {
+            if (!panel) return;
+            panel.style.opacity = '0';
+            panel.style.transform = 'translateY(1.5em)';
+            void panel.offsetHeight;
+            panel.style.opacity = '1';
+            panel.style.transform = 'translateY(0)';
         };
 
         const buildInstruction = (maneuver) => {
@@ -231,70 +246,122 @@ const VenoMaps = {
             });
         };
 
-        const setUpData = () => {
-            const wrapoverlay = mapblock.querySelector('#wrap-overlay-' + mapid);
-            if (!wrapoverlay) return [];
-            const allinfomarkers = wrapoverlay.querySelectorAll(".wpol-infomarker");
-            const features = [];
-            const overlays = [];
+// Cache per fare un solo fetch per ogni icona
+const iconCache = {};
 
-            allinfomarkers.forEach((infomarkerdom, key) => {
-                const datamarker = JSON.parse(infomarkerdom.dataset.marker);
-                if (datamarker.lon == null || datamarker.lat == null) return;
+const loadSvgStyle = (url, height, callback) => {
+    if (iconCache[url]) {
+        return callback(iconCache[url]);
+    }
+    fetch(url)
+        .then(res => res.text())
+        .then(svgText => {
+            const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
+            
+            // Ricaviamo il rapporto d'aspetto dal viewBox (o da width/height se presenti)
+            const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+            const nativeW = vb[2] || parseFloat(svg.getAttribute('width')) || height;
+            const nativeH = vb[3] || parseFloat(svg.getAttribute('height')) || height;
+            
+            // Calcoliamo la larghezza proporzionale all'altezza desiderata
+            const calculatedWidth = Math.round(height * (nativeW / nativeH));
 
-                // Supporto virgola o punto decimale
-                const cleanLon = parseFloat(datamarker.lon.toString().replace(',', '.'));
-                const cleanLat = parseFloat(datamarker.lat.toString().replace(',', '.'));
-                if (isNaN(cleanLon) || isNaN(cleanLat)) return;
-                
-                const lonLatCoords = [cleanLon, cleanLat];
-                const feature = new Feature(new Point(fromLonLat(lonLatCoords)));
-                const markerint = parseFloat(datamarker.size) || 30;
-                
-                feature.set('stile', new Style({
-                    image: new Icon({
-                        src: infomarkerdom.querySelector('img').src,
-                        height: markerint,
-                        anchor: [0.5, 1],
-                        anchorXUnits: 'fraction',
-                        anchorYUnits: 'fraction',
-                        crossOrigin: "anonymous"
-                    })
-                }));
-                
-                const labelDom = document.getElementById('infopanel_' + mapid + '_' + key);
-                if (labelDom) {
-                    const closeButton = labelDom.querySelector('.wpol-infopanel-close');
-                    if (closeButton) {
-                        closeButton.addEventListener('click', (e) => {
-                            e.stopPropagation(); 
-                            labelDom.classList.add('infobox-closed');
-                            labelDom.classList.remove('was-open'); 
-                        });
-                    }
-                    overlays.push(new Overlay({
-                        position: fromLonLat(lonLatCoords),
-                        positioning: 'bottom-center',
-                        offset: [0, -(markerint + 12)],
-                        element: labelDom,
-                    }));
-                    feature.set('panel', labelDom);
-                    }
+            // Fissiamo le dimensioni in pixel sull'SVG per non far sballare Safari/Chrome
+            svg.setAttribute('width', calculatedWidth);
+            svg.setAttribute('height', height);
 
-                    // Pre-computiamo una stringa di ricerca unificata (title + infobox testo)
-                    // una sola volta all'inizializzazione, così updateSearch non tocca il DOM.
-                    const title = datamarker.title || '';
-                    const infoboxText = datamarker.infobox_text || '';
-                    const searchableText = (( title || '' ) + ' ' + ( infoboxText || '' )).toLowerCase().replace( /\s+/g, ' ' ).trim();
-                    feature.set( 'title', title );
-                    feature.set( 'searchable_text', searchableText );
-
-                features.push(feature);
+            const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+            
+            const style = new Style({
+                image: new Icon({
+                    src: dataUrl,
+                    width: calculatedWidth,
+                    height: height,
+                    anchor: [0.5, 1],
+                    anchorXUnits: 'fraction',
+                    anchorYUnits: 'fraction'
+                })
             });
 
-            markersSource.addFeatures(features);
-            return overlays;
-        };
+            iconCache[url] = style;
+            callback(style);
+        })
+        .catch(() => {
+            // Fallback base se il fetch fallisce
+            callback(new Style({
+                image: new Icon({ src: url, height, anchor: [0.5, 1] })
+            }));
+        });
+};
+
+const setUpData = () => {
+    const wrapoverlay = mapblock.querySelector('#wrap-overlay-' + mapid);
+    if (!wrapoverlay) return [];
+    const allinfomarkers = wrapoverlay.querySelectorAll(".wpol-infomarker");
+    const features = [];
+    const overlays = [];
+
+    allinfomarkers.forEach((infomarkerdom, key) => {
+        const datamarker = JSON.parse(infomarkerdom.dataset.marker);
+        if (datamarker.lon == null || datamarker.lat == null) return;
+
+        const cleanLon = parseFloat(datamarker.lon.toString().replace(',', '.'));
+        const cleanLat = parseFloat(datamarker.lat.toString().replace(',', '.'));
+        if (isNaN(cleanLon) || isNaN(cleanLat)) return;
+        
+        const lonLatCoords = [cleanLon, cleanLat];
+        const feature = new Feature(new Point(fromLonLat(lonLatCoords)));
+        
+        const DEFAULT_MARKER_SIZE = 24;
+        const markerint = parseFloat(datamarker.size) || DEFAULT_MARKER_SIZE;
+        const iconUrl = datamarker.icon || '';
+
+        // Caricamento icona proporzionata
+        if (/\.svg(\?.*)?$/i.test(iconUrl)) {
+            loadSvgStyle(iconUrl, markerint, (style) => {
+                feature.set('stile', style);
+            });
+        } else if (iconUrl) {
+            feature.set('stile', new Style({
+                image: new Icon({
+                    src: iconUrl,
+                    height: markerint,
+                    anchor: [0.5, 1],
+                    crossOrigin: "anonymous"
+                })
+            }));
+        }
+        
+        const labelDom = document.getElementById('infopanel_' + mapid + '_' + key);
+        if (labelDom) {
+            const closeButton = labelDom.querySelector('.wpol-infopanel-close');
+            if (closeButton) {
+                closeButton.addEventListener('click', (e) => {
+                    e.stopPropagation(); 
+                    closePanel(labelDom);
+                });
+            }
+            overlays.push(new Overlay({
+                position: fromLonLat(lonLatCoords),
+                positioning: 'bottom-center',
+                offset: [0, -(markerint + 12)],
+                element: labelDom,
+            }));
+            feature.set('panel', labelDom);
+        }
+
+        const title = datamarker.title || '';
+        const infoboxText = datamarker.infobox_text || '';
+        const searchableText = ((title || '') + ' ' + (infoboxText || '')).toLowerCase().replace(/\s+/g, ' ').trim();
+        feature.set('title', title);
+        feature.set('searchable_text', searchableText);
+
+        features.push(feature);
+    });
+
+    markersSource.addFeatures(features);
+    return overlays;
+};
 
         const drawSavedRoutes = () => {
             if (!routes || routes.length === 0) return;
@@ -498,8 +565,7 @@ const VenoMaps = {
                 // Chiudi il pannello se il marker non è più visibile (per ricerca o cluster)
                 const panel = feature.get('panel');
                 if (panel && !isVisible) {
-                    panel.classList.add('infobox-closed');
-                    panel.classList.remove('was-open');
+                    closePanel(panel);
                 }
 
                 // Match esatto sul titolo (solo se non già selezionato dalla tendina)
@@ -534,10 +600,7 @@ const VenoMaps = {
                 });
                 const panel = exactMatchFeature.get('panel');
                 if (panel) {
-                    panel.classList.remove('infobox-closed');
-                    panel.classList.add('was-open');
-                    const panelContainer = panel.closest('.ol-overlay-container') || panel.parentElement;
-                    panelContainer.style.zIndex = String(nextPanelZ++);
+                    openPanel(panel);
                 }
             } else if (normalizedSearchTerm.length > 2 && featuresToShow.length > 0) {
                 // Riposiziona la mappa e fa zoom-out solo se necessario per contenere
@@ -631,6 +694,26 @@ const VenoMaps = {
 
         overlays.forEach(overlay => map.addOverlay(overlay));
 
+        // Allinea lo stato iniziale dei container OL con le classi PHP dei pannelli:
+        // solo i pannelli senza 'was-open' (infobox_open=0) partono chiusi.
+        // Dopo map.addOverlay i pannelli sono già dentro i container OL,
+        // quindi si itera sulle feature invece che sul wrapper (già svuotato).
+        // was-open viene da PHP (infobox_open=1): quei pannelli partono aperti,
+        // tutti gli altri partono chiusi (container con infobox-closed).
+        markersSource.forEachFeature((feature) => {
+            const panel = feature.get('panel');
+            if (panel) {
+                const container = panel.closest('.ol-overlay-container');
+                if (container) {
+                    if (panel.classList.contains('was-open')) {
+                        container.classList.remove('infobox-closed');
+                    } else {
+                        container.classList.add('infobox-closed');
+                    }
+                }
+            }
+        });
+
         // Fit iniziale: se Auto-fit Map è attivo, inquadra marker e rotte.
         // Per le vector map, il fit sulla basemap avviene solo se non c'è altro contenuto.
         if ( zoom_markers || ( vectorFitCenter && isVector && vectorUrl ) ) {
@@ -656,9 +739,11 @@ const VenoMaps = {
 
                 markersSource.forEachFeature((feature) => {
                     const panel = feature.get('panel');
-                    if (panel && clusteredMembers.has(feature) && !panel.classList.contains('infobox-closed')) {
-                        panel.classList.add('infobox-closed');
-                        panel.classList.remove('was-open');
+                    if (panel && clusteredMembers.has(feature)) {
+                        const container = panel.closest('.ol-overlay-container');
+                        if (container && !container.classList.contains('infobox-closed')) {
+                            closePanel(panel);
+                        }
                     }
                 });
             }, 0);
@@ -708,9 +793,7 @@ const VenoMaps = {
                     } else if (clusterMembers.length === 1) {
                         const paneltarget = clusterMembers[0].get('panel');
                         if (paneltarget) {
-                            paneltarget.classList.remove('infobox-closed');
-                            const panelContainer = paneltarget.closest('.ol-overlay-container') || paneltarget.parentElement;
-                            panelContainer.style.zIndex = String(nextPanelZ++);
+                            openPanel(paneltarget);
                             view.animate({ center: clusterMembers[0].getGeometry().getCoordinates(), duration: 500 });
                             hasInteracted = true;
                         }

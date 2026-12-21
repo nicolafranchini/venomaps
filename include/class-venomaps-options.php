@@ -136,7 +136,7 @@ class Venomaps_Options {
 	 */
 	public function marker_defaults_callback() {
 		$color = isset( $this->options['default_color'] ) ? $this->options['default_color'] : '#000000';
-		$size  = isset( $this->options['default_size'] ) ? $this->options['default_size'] : '30';
+		$size  = isset( $this->options['default_size'] ) ? $this->options['default_size'] : '24';
 
 		// 1. Recuperiamo l'URL dell'icona custom (se esiste)
 		$custom_icon_url = isset( $this->options['default_icon'] ) ? $this->options['default_icon'] : '';
@@ -152,7 +152,7 @@ class Venomaps_Options {
 				<div class="wpol-form-group">
 					<strong><?php esc_html_e( 'Size', 'venomaps' ); ?></strong>
 				</div>
-				<input type="range" name="venomaps_settings[default_size]" class="vmap-modal-get-size vmap-icon-set-size vmap-form-range" min="30" max="100" value="<?php echo esc_attr( $size ); ?>">
+				<input type="range" name="venomaps_settings[default_size]" class="vmap-modal-get-size vmap-icon-set-size vmap-form-range" min="16" max="80" value="<?php echo esc_attr( $size ); ?>">
 			</div>
 
 			<div class="vmap-color-component <?php echo esc_attr( $img_visible_class ); // Nascondi se c'è icona custom. ?>">
