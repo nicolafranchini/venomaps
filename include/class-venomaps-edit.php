@@ -81,6 +81,7 @@ class Venomaps_Edit {
 						'start_typing_marker' => __( 'Start typing a marker Title.', 'venomaps' ),
 						'select_marker' => __( 'Select a marker from suggestions.', 'venomaps' ),
 						'route_selected' => __( 'Route selected. Click an alternative to change.', 'venomaps' ),
+						'reset_marker_styles' => __( 'Reset style (size, color, icon) of all markers to general settings?', 'venomaps' ),
 					),
 				);
 
@@ -652,6 +653,7 @@ class Venomaps_Edit {
 
 <div class="button wpol-new-marker"><span class="dashicons dashicons-plus"></span> <?php esc_html_e( 'New marker', 'venomaps' ); ?></div>
 <button class="button vmap-export-csv" data-post-id="<?php echo esc_attr( $post->ID ); ?>" data-post-title="<?php echo esc_attr( $post->post_title ); ?>"><span class="dashicons dashicons-download"></span> <?php esc_html_e( 'Export markers as CSV', 'venomaps' ); ?></button>
+<button class="button vmap-reset-marker-styles"><?php esc_html_e( 'Reset all markers to default styles', 'venomaps' ); ?></button>
 		<?php
 	}
 
@@ -748,6 +750,16 @@ class Venomaps_Edit {
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Justification: Values are JSON strings sanitized field-by-field in the processing loop below according to the plugin schema.
 		$postdata = isset( $_POST['venomaps_data'] ) ? (array) wp_unslash( $_POST['venomaps_data'] ) : array();
 
+		// Default globali per i marker: usati per non salvare valori ridondanti
+		// (size/color/icon ereditati dalle impostazioni generali).
+		$plugin_defaults  = $this->plugin->get_default_settings();
+		$global_settings  = get_option( 'venomaps_settings', array() );
+		$global_marker_defaults = array(
+			'size'  => ! empty( $global_settings['default_size'] ) ? $global_settings['default_size'] : ( $plugin_defaults['size'] ?? '24' ),
+			'color' => ! empty( $global_settings['default_color'] ) ? $global_settings['default_color'] : ( $plugin_defaults['color'] ?? '#000000' ),
+			'icon'  => ! empty( $global_settings['default_icon'] ) ? $global_settings['default_icon'] : ( $plugin_defaults['icon'] ?? '' ),
+		);
+
 		$newmarkervars = array();
 
 		foreach ( $postdata as $key => $json_value ) {
@@ -762,6 +774,24 @@ class Venomaps_Edit {
 
 				// Sanitizzazione dinamica.
 				$marker[ $field ] = function_exists( $func ) ? $func( $raw_val ) : sanitize_text_field( $raw_val );
+			}
+
+			// Rimuovi i campi che coincidono con i default globali: non serve salvarli
+			// per ogni singolo marker, vengono ereditati in fase di visualizzazione.
+			foreach ( array( 'size', 'color', 'icon' ) as $redundant_field ) {
+				if ( ! isset( $marker[ $redundant_field ] ) ) {
+					continue;
+				}
+				$default_val = isset( $global_marker_defaults[ $redundant_field ] ) ? $global_marker_defaults[ $redundant_field ] : '';
+				$sanitize_func = isset( $schema[ $redundant_field ]['sanitize'] ) && function_exists( $schema[ $redundant_field ]['sanitize'] )
+					? $schema[ $redundant_field ]['sanitize']
+					: null;
+				if ( $sanitize_func ) {
+					$default_val = $sanitize_func( $default_val );
+				}
+				if ( $marker[ $redundant_field ] === $default_val ) {
+					unset( $marker[ $redundant_field ] );
+				}
 			}
 
 			// Validazione minima: lat e lon obbligatori.

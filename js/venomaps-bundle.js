@@ -51543,6 +51543,50 @@ var venomaps = (function () {
 
   patchFirefoxCanvas();
 
+  // Cache GeoJSON per URL: evita download doppi se più mappe usano lo stesso pattern.
+  // La promise viene riutilizzata, quindi il file si scarica una sola volta anche con
+  // più mappe vettoriali in pagina che condividono lo stesso pattern.
+  const vectorGeoJsonCache = {};
+
+  /**
+   * Carica un file GeoJSON vettoriale e lo aggiunge alla sorgente OpenLayers.
+   * Il caricamento è differito a window.load per non bloccare il render iniziale.
+   *
+   * @param {string} vectorUrl URL del file .geojson
+   * @param {import('ol/source/Vector').default} vectorSource sorgente OL da popolare
+   * @param {import('ol/Map').default} map istanza mappa (può essere ancora undefined al momento della chiamata)
+   * @param {function} fitView funzione di fit della vista
+   * @return {Promise} promise del caricamento (riusata se già in cache per lo stesso URL)
+   */
+  function loadVectorGeoJson( vectorUrl, vectorSource, map, fitView ) {
+      if ( vectorGeoJsonCache[ vectorUrl ] ) {
+          return vectorGeoJsonCache[ vectorUrl ];
+      }
+
+      const promise = fetch( vectorUrl )
+          .then( response => {
+              if ( !response.ok ) throw new Error( `HTTP error! status: ${response.status}` );
+              return response.json();
+          } )
+          .then( geojsonData => {
+              const features = new GeoJSON().readFeatures( geojsonData, {
+                  dataProjection: 'EPSG:4326',
+                  featureProjection: 'EPSG:3857',
+              } );
+              vectorSource.addFeatures( features );
+
+              // La mappa è già pronta (il codice di init è sincrono): rieffettua il fit
+              // se richiesto, senza competere con il caricamento critico iniziale.
+              if ( map ) {
+                  fitView();
+              }
+          } )
+          .catch( err => console.error( '[VenoMaps Vector] load error:', err ) );
+
+      vectorGeoJsonCache[ vectorUrl ] = promise;
+      return promise;
+  }
+
   const VenoMaps = {
       /**
        * Inizializza una singola istanza della mappa
@@ -51581,28 +51625,15 @@ var venomaps = (function () {
                   format: new GeoJSON(),
               } );
 
-              // Carica GeoJSON con cache-busting per garantire che i file aggiornati vengano sempre scaricati
-              fetch( vectorUrl )
-                  .then( response => {
-                      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-                      return response.json();
-                  } )
-                  .then( geojsonData => {
-                      const features = new GeoJSON().readFeatures( geojsonData, {
-                          dataProjection: 'EPSG:4326',
-                          featureProjection: 'EPSG:3857',
-                      } );
-                      vectorSource.addFeatures( features );
+              const startVectorLoad = () => {
+                  loadVectorGeoJson( vectorUrl, vectorSource, map, fitView );
+              };
 
-                      // Il fetch della basemap vettoriale è asincrono: se la mappa è già
-                      // pronta, rieffettua il fit sul contenuto attivo così non si sovrappone
-                      // allo zoom sui marker (zoom_markers) e non lascia la vista sull'estensione
-                      // dell'intero pattern (es. mondo intero).
-                      if ( map ) {
-                          fitView();
-                      }
-                  } )
-                  .catch( err => console.error( '[VenoMaps Vector] load error:', err ) );
+              if ( document.readyState === 'loading' ) {
+                  window.addEventListener( 'load', startVectorLoad );
+              } else {
+                  startVectorLoad();
+              }
 
               // Cache degli stili per zoom (allineata a zoomFactor = 2 del backend)
               const zoomStyleCache = {};

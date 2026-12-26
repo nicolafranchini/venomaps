@@ -86,7 +86,40 @@ const VenomapsAdmin = function(){
 		syncPreviewMarkers();
 		initFormValidation();
 		initCsvExport();
+		initResetMarkersButton();
 		document.onkeydown = onDisableEnterKey;
+	}
+
+	function initResetMarkersButton() {
+		document.addEventListener('click', function(e) {
+			const btn = e.target.closest('.vmap-reset-marker-styles');
+			if (!btn) return;
+			e.preventDefault();
+
+			const msg = (venomapsAdminVars.i18n && venomapsAdminVars.i18n.reset_marker_styles)
+				? venomapsAdminVars.i18n.reset_marker_styles
+				: 'Reset style (size, color, icon) of all markers to general settings?';
+			if (!confirm(msg)) return;
+
+			document.querySelectorAll('.vmap-wrap-rows .vmap-marker-row').forEach(function(row) {
+				const set_data = row.querySelector('.vmap-modal-set-data');
+				if (!set_data) return;
+				let data = {};
+				try {
+					data = JSON.parse(set_data.value || '{}');
+				} catch (e) {
+					data = {};
+				}
+				// Rimuove i campi di stile: assenti nel JSON, vengono ereditati
+				// dai default generali in fase di visualizzazione (non più salvati esplicitamente).
+				delete data.size;
+				delete data.color;
+				delete data.icon;
+				set_data.value = JSON.stringify(data);
+			});
+
+			if (typeof syncPreviewMarkers === 'function') syncPreviewMarkers();
+		});
 	}
 
 	// =======================================================
@@ -2087,8 +2120,10 @@ const VenomapsAdmin = function(){
 		newmarker_btn.addEventListener("click", function() {
 			const clone = clonemaster.cloneNode(true);
 			
-			// Pulisce i campi del clone
-			clone.querySelector(".vmap-modal-set-data").value = venomapsAdminVars.default_settings;
+			// Pulisce i campi del clone: il nuovo marker parte senza valori precompilati.
+			// size, color e icon vengono ereditati dai general settings solo in fase di
+			// anteprima/visualizzazione, non scritti nel JSON del marker.
+			clone.querySelector(".vmap-modal-set-data").value = "{}";
 			clone.querySelectorAll("input[type='text']").forEach(input => input.value = "");
 
 			row_container.append(clone);

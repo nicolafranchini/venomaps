@@ -847,6 +847,10 @@ class Venomaps_Plugin {
 
 		wp_register_script( 'venomaps', plugin_dir_url( __DIR__ ) . 'js/venomaps-bundle' . $min . '.js', array(), VENOMAPS_VERSION, true );
 		wp_enqueue_style( 'venomaps', plugin_dir_url( __DIR__ ) . 'css/venomaps-bundle' . $min . '.css', array(), VENOMAPS_VERSION );
+
+		// Aggiunge l'attributo defer allo script frontend per non bloccare il parsing HTML.
+		// Metodo standard WordPress (wp_script_add_data con 'defer' supportato da WP 6.3+).
+		wp_script_add_data( 'venomaps', 'defer', true );
 	}
 
 	/**
