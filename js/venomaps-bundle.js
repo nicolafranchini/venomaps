@@ -1,28 +1,6 @@
 var venomaps = (function () {
   'use strict';
 
-  const PATCH_FLAG = '__venomapsCanvasPatched';
-
-  function patchFirefoxCanvas() {
-    if (typeof window === 'undefined' || window[PATCH_FLAG]) return;
-
-    const isFirefox = /firefox/i.test(navigator.userAgent) ||
-      (typeof CSS !== 'undefined' && CSS.supports('-moz-appearance', 'none'));
-
-    if (!isFirefox || typeof HTMLCanvasElement === 'undefined') return;
-
-    const getContext = HTMLCanvasElement.prototype.getContext;
-
-    HTMLCanvasElement.prototype.getContext = function (type, attributes) {
-      if (type === '2d') {
-        attributes = Object.assign({}, attributes, { willReadFrequently: true });
-      }
-      return getContext.call(this, type, attributes);
-    };
-
-    window[PATCH_FLAG] = true;
-  }
-
   /**
    * @module ol/ImageState
    */
@@ -6900,9 +6878,10 @@ var venomaps = (function () {
    * @return {import('ol/style/Image').default}
    */
   function getPointSymbol(shape, size, color) {
-      const radius = Math.max(parseInt(size, 10) || 1, 1);
+      const parsedSize = Number(size);
+      const radius = Number.isFinite(parsedSize) && parsedSize > 0 ? Math.max(parsedSize, 0.5) : 1;
       const fill   = new Fill({ color: color });
-      const cross_size = radius * 2;
+      const cross_size = Math.max(Math.round(radius * 2), 2);
       const cross_color = asString(fill.getColor());
       const cross_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${cross_size}" height="${cross_size}" viewBox="0 0 100 100">
     <path d="M38,0 H62 V38 H100 V62 H62 V100 H38 V62 H0 V38 H38 Z" fill="${cross_color}"/></svg>`;
@@ -6941,6 +6920,8 @@ var venomaps = (function () {
           case 'cross':
               return new Icon({
                   src: `data:image/svg+xml;utf8,${encodeURIComponent(cross_svg)}`,
+                  width: cross_size,
+                  height: cross_size,
               });
           case 'star':
               return new RegularShape({
@@ -51541,50 +51522,65 @@ var venomaps = (function () {
     };
   }
 
-  patchFirefoxCanvas();
+  // patchFirefoxCanvas();
 
-  // Cache GeoJSON per URL: evita download doppi se più mappe usano lo stesso pattern.
-  // La promise viene riutilizzata, quindi il file si scarica una sola volta anche con
-  // più mappe vettoriali in pagina che condividono lo stesso pattern.
-  const vectorGeoJsonCache = {};
+  // Cache per URL: scarica e fa il parse JSON una sola volta anche con più mappe in pagina
+  const vectorGeoJsonCache = new Map();
+  const vectorGeoJsonFormat = new GeoJSON();
 
   /**
-   * Carica un file GeoJSON vettoriale e lo aggiunge alla sorgente OpenLayers.
-   * Il caricamento è differito a window.load per non bloccare il render iniziale.
+   * Scarica (una sola volta per URL) il GeoJSON vettoriale e restituisce
+   * nuove Feature già proiettate in EPSG:3857 per la singola mappa.
    *
-   * @param {string} vectorUrl URL del file .geojson
-   * @param {import('ol/source/Vector').default} vectorSource sorgente OL da popolare
-   * @param {import('ol/Map').default} map istanza mappa (può essere ancora undefined al momento della chiamata)
-   * @param {function} fitView funzione di fit della vista
-   * @return {Promise} promise del caricamento (riusata se già in cache per lo stesso URL)
+   * @param {string} vectorUrl
+   * @return {Promise<import('ol/Feature').default[]>}
    */
-  function loadVectorGeoJson( vectorUrl, vectorSource, map, fitView ) {
-      if ( vectorGeoJsonCache[ vectorUrl ] ) {
-          return vectorGeoJsonCache[ vectorUrl ];
+  function loadVectorGeoJson( vectorUrl ) {
+      if ( ! vectorGeoJsonCache.has( vectorUrl ) ) {
+          const promise = fetch( vectorUrl )
+              .then( ( response ) => {
+                  if ( ! response.ok ) {
+                      throw new Error( `HTTP error! status: ${ response.status }` );
+                  }
+                  return response.json();
+              } )
+              .catch( ( err ) => {
+                  // Non mantenere in cache un fallimento transitorio
+                  vectorGeoJsonCache.delete( vectorUrl );
+                  throw err;
+              } );
+
+          vectorGeoJsonCache.set( vectorUrl, promise );
       }
 
-      const promise = fetch( vectorUrl )
-          .then( response => {
-              if ( !response.ok ) throw new Error( `HTTP error! status: ${response.status}` );
-              return response.json();
+      return vectorGeoJsonCache.get( vectorUrl ).then( ( geojsonData ) =>
+          vectorGeoJsonFormat.readFeatures( geojsonData, {
+              dataProjection: 'EPSG:4326',
+              featureProjection: 'EPSG:3857',
           } )
-          .then( geojsonData => {
-              const features = new GeoJSON().readFeatures( geojsonData, {
-                  dataProjection: 'EPSG:4326',
-                  featureProjection: 'EPSG:3857',
-              } );
-              vectorSource.addFeatures( features );
+      );
+  }
 
-              // La mappa è già pronta (il codice di init è sincrono): rieffettua il fit
-              // se richiesto, senza competere con il caricamento critico iniziale.
-              if ( map ) {
-                  fitView();
-              }
-          } )
-          .catch( err => console.error( '[VenoMaps Vector] load error:', err ) );
+  /**
+   * Pianifica il caricamento differito (dopo window.load e in idle)
+   * per non appesantire il rendering iniziale della pagina.
+   *
+   * @param {Function} callback
+   */
+  function scheduleVectorLoad( callback ) {
+      const runWhenIdle = () => {
+          if ( 'requestIdleCallback' in window ) {
+              window.requestIdleCallback( callback, { timeout: 500 } );
+          } else {
+              setTimeout( callback, 0 );
+          }
+      };
 
-      vectorGeoJsonCache[ vectorUrl ] = promise;
-      return promise;
+      if ( document.readyState === 'complete' ) {
+          runWhenIdle();
+      } else {
+          window.addEventListener( 'load', runWhenIdle, { once: true } );
+      }
   }
 
   const VenoMaps = {
@@ -51593,97 +51589,102 @@ var venomaps = (function () {
        */
       initVenoMaps(mapblock) {
           const infomap = JSON.parse(mapblock.dataset.infomap);
-          const { mapid, lat: maplat, lon: maplon, zoom, cluster_color, cluster_bg, destination, routes, zoom_markers, disable_clusters } = infomap;
+          const { mapid, lat: maplat, lon: maplon, zoom, cluster_color, cluster_bg, routes, zoom_markers, disable_clusters } = infomap;
           const styleUrl = decodeURIComponent(infomap.style_url);
 
           // --- PARAMETRI BASEMAP VETTORIALE (GeoJSON) ---
           const isVector             = !!( infomap.is_vector );
-          infomap.vector_pattern   || '';
           const vectorLandColor      = infomap.vector_land_color   || '#38bdf8';
           const vectorBackgroundColor = infomap.vector_background_color || '#0f172a';
           const vectorSymbolShape    = infomap.vector_symbol_shape   || 'circle';
-          const vectorSymbolSize     = parseInt( infomap.vector_symbol_size, 10 ) || 2;
           const vectorShowNames      = !!( infomap.vector_show_names );
           const vectorShowBoundaries = !!( infomap.vector_show_boundaries );
           const vectorUrl            = infomap.vector_url            || '';
           const vectorFitCenter = infomap.vector_fit_center === true;
 
-          let map; 
+          const parsedZoom = parseFloat( zoom );
+          const initialZoom = Number.isFinite( parsedZoom ) ? parsedZoom : 2;
+
+          const parsedSymbolSize = parseFloat( infomap.vector_symbol_size );
+          const vectorSymbolSize = Number.isFinite( parsedSymbolSize ) && parsedSymbolSize > 0 ? parsedSymbolSize : 2;
+
+          let map;
+          let pendingFitOpts = null;
           let routeInfoOverlay = null;
           let nextPanelZ = 10;
           let clusterUpdateScheduled = false;
 
           // --- VECTOR BASEMAP (GeoJSON) ---
           let vectorLayer = null;
+          let vectorSource = null;
+          const mapTarget = document.getElementById( 'venomaps_' + mapid );
+
           if ( isVector && vectorUrl ) {
-              const mapTarget = document.getElementById( 'venomaps_' + mapid );
               if ( mapTarget ) {
                   mapTarget.style.backgroundColor = vectorBackgroundColor;
               }
 
-              const vectorSource = new VectorSource( {
-                  format: new GeoJSON(),
-              } );
+              vectorSource = new VectorSource();
 
-              const startVectorLoad = () => {
-                  loadVectorGeoJson( vectorUrl, vectorSource, map, fitView );
-              };
-
-              if ( document.readyState === 'loading' ) {
-                  window.addEventListener( 'load', startVectorLoad );
-              } else {
-                  startVectorLoad();
-              }
-
-              // Cache degli stili per zoom (allineata a zoomFactor = 2 del backend)
-              const zoomStyleCache = {};
+              const BASE_ZOOM = 2;
+              const MAX_SYMBOL_SIZE = 256;
+              const symbolStyleCache = new Map();
+              let baseResolution = null;
 
               vectorLayer = new VectorLayer( {
                   source: vectorSource,
+                  zIndex: 0,
                   style: ( feature, resolution ) => {
-                      const view = map.getView();
-                      const currentZoom = Math.round(
-                          view.getZoomForResolution ? view.getZoomForResolution( resolution ) : ( view.getZoom() || 2 )
-                      );
-
                       const geomType = feature.getGeometry().getType();
                       if ( geomType === 'Polygon' || geomType === 'MultiPolygon' ) {
-                          return getPolygonStyle( feature, vectorLandColor, vectorBackgroundColor, vectorShowNames, vectorShowBoundaries );
+                          return getPolygonStyle(
+                              feature,
+                              vectorLandColor,
+                              vectorBackgroundColor,
+                              vectorShowNames,
+                              vectorShowBoundaries
+                          );
                       }
 
-                      if ( ! zoomStyleCache[ currentZoom ] ) {
-                          const baseZoom   = 2;
-                          const zoomFactor = 2;
-                          const baseRadius = parseInt( vectorSymbolSize, 10 ) || 1;
-                          const maxRadius  = 256;
+                      const view = map?.getView();
+                      if ( ! view ) {
+                          return null;
+                      }
 
-                          const delta = Math.max( 0, currentZoom - baseZoom );
-                          const dynamicSize = Math.min(
-                              Math.round( baseRadius * Math.pow( zoomFactor, delta ) ),
-                              maxRadius
-                          );
+                      if ( baseResolution === null ) {
+                          baseResolution = view.getResolutionForZoom( BASE_ZOOM );
+                      }
 
-                          zoomStyleCache[ currentZoom ] = new Style( {
+                      // Scala continua rispetto alla risoluzione reale di render
+                      // (a zoom interi: baseResolution / resolution === 2^(zoom - BASE_ZOOM))
+                      const scale = resolution > 0 ? Math.max( 1, baseResolution / resolution ) : 1;
+                      // Quantizzazione a 0.5px: mantiene compatta la cache evitando salti tra zoom interi
+                      const dynamicSize = Math.min(
+                          Math.max( 0.5, Math.round( vectorSymbolSize * scale * 10 ) / 10 ),
+                          MAX_SYMBOL_SIZE
+                      );
+
+                      let style = symbolStyleCache.get( dynamicSize );
+                      if ( ! style ) {
+                          style = new Style( {
                               image: getPointSymbol( vectorSymbolShape, dynamicSize, vectorLandColor ),
                           } );
+                          symbolStyleCache.set( dynamicSize, style );
                       }
-
-                      return zoomStyleCache[ currentZoom ];
+                      return style;
                   },
-                  renderMode: 'image',
-                  zIndex: 0,
               } );
           }
 
           // --- SOURCE ---
           const markersSource = new VectorSource();
           const savedRoutesSource = new VectorSource();
-          const geolocationRouteSource = new VectorSource(); 
+          // const geolocationRouteSource = new VectorSource(); 
           const clusterSource = new Cluster({ distance: 50, minDistance: 20, source: markersSource });
           
           // --- LAYER ---
           const savedRoutesLayer = new VectorLayer({ source: savedRoutesSource, zIndex: 5 });
-          const geolocationRouteLayer = new VectorLayer({ source: geolocationRouteSource, zIndex: 6 });
+          // const geolocationRouteLayer = new VectorLayer({ source: geolocationRouteSource, zIndex: 6 });
           const markerLayer = disable_clusters
               ? new VectorLayer({
                   source: markersSource,
@@ -51699,16 +51700,8 @@ var venomaps = (function () {
                       if (size === 0) return null;
 
                       if (size > 1) {
-                          // const cluster_bg_array = asArray(cluster_bg).slice();
-                          // cluster_bg_array[3] = 0.3; // Trasparenza per l'anello esterno
                           const radius = Math.min(parseInt(Math.sqrt(size) + 16), 25);
                           return [
-                              // new Style({ 
-                              //     image: new Circle({ 
-                              //         radius: (7 + radius), 
-                              //         fill: new Fill({ color: cluster_bg_array }) 
-                              //     }) 
-                              // }),
                               new Style({
                                   image: new CircleStyle({ 
                                       radius: radius, 
@@ -51729,8 +51722,8 @@ var venomaps = (function () {
               });
 
           // --- STILI PERCORSI ---
-          new Style({ stroke: new Stroke({ color: '#009CD7', width: 7, lineCap: 'round' }) });
-          new Style({ stroke: new Stroke({ color: '#86B9D4', width: 5, lineCap: 'round' }) });
+          // const primaryRouteStyle = new Style({ stroke: new Stroke({ color: '#009CD7', width: 7, lineCap: 'round' }) });
+          // const alternativeRouteStyle = new Style({ stroke: new Stroke({ color: '#86B9D4', width: 5, lineCap: 'round' }) });
 
           // --- FUNZIONI HELPER INTERNE ---
           const getPanelContainer = (panel) => panel.closest('.ol-overlay-container') || panel.parentElement;
@@ -51760,122 +51753,122 @@ var venomaps = (function () {
               panel.style.transform = 'translateY(0)';
           };
 
-  // Cache per fare un solo fetch per ogni icona
-  const iconCache = {};
+          // Cache per fare un solo fetch per ogni icona
+          const iconCache = {};
 
-  const loadSvgStyle = (url, height, callback) => {
-      if (iconCache[url]) {
-          return callback(iconCache[url]);
-      }
-      fetch(url)
-          .then(res => res.text())
-          .then(svgText => {
-              const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
-              
-              // Ricaviamo il rapporto d'aspetto dal viewBox (o da width/height se presenti)
-              const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-              const nativeW = vb[2] || parseFloat(svg.getAttribute('width')) || height;
-              const nativeH = vb[3] || parseFloat(svg.getAttribute('height')) || height;
-              
-              // Calcoliamo la larghezza proporzionale all'altezza desiderata
-              const calculatedWidth = Math.round(height * (nativeW / nativeH));
-
-              // Fissiamo le dimensioni in pixel sull'SVG per non far sballare Safari/Chrome
-              svg.setAttribute('width', calculatedWidth);
-              svg.setAttribute('height', height);
-
-              const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
-              
-              const style = new Style({
-                  image: new Icon({
-                      src: dataUrl,
-                      width: calculatedWidth,
-                      height: height,
-                      anchor: [0.5, 1],
-                      anchorXUnits: 'fraction',
-                      anchorYUnits: 'fraction'
-                  })
-              });
-
-              iconCache[url] = style;
-              callback(style);
-          })
-          .catch(() => {
-              // Fallback base se il fetch fallisce
-              callback(new Style({
-                  image: new Icon({ src: url, height, anchor: [0.5, 1] })
-              }));
-          });
-  };
-
-  const setUpData = () => {
-      const wrapoverlay = mapblock.querySelector('#wrap-overlay-' + mapid);
-      if (!wrapoverlay) return [];
-      const allinfomarkers = wrapoverlay.querySelectorAll(".wpol-infomarker");
-      const features = [];
-      const overlays = [];
-
-      allinfomarkers.forEach((infomarkerdom, key) => {
-          const datamarker = JSON.parse(infomarkerdom.dataset.marker);
-          if (datamarker.lon == null || datamarker.lat == null) return;
-
-          const cleanLon = parseFloat(datamarker.lon.toString().replace(',', '.'));
-          const cleanLat = parseFloat(datamarker.lat.toString().replace(',', '.'));
-          if (isNaN(cleanLon) || isNaN(cleanLat)) return;
-          
-          const lonLatCoords = [cleanLon, cleanLat];
-          const feature = new Feature(new Point(fromLonLat(lonLatCoords)));
-          
-          const DEFAULT_MARKER_SIZE = 24;
-          const markerint = parseFloat(datamarker.size) || DEFAULT_MARKER_SIZE;
-          const iconUrl = datamarker.icon || '';
-
-          // Caricamento icona proporzionata
-          if (/\.svg(\?.*)?$/i.test(iconUrl)) {
-              loadSvgStyle(iconUrl, markerint, (style) => {
-                  feature.set('stile', style);
-              });
-          } else if (iconUrl) {
-              feature.set('stile', new Style({
-                  image: new Icon({
-                      src: iconUrl,
-                      height: markerint,
-                      anchor: [0.5, 1],
-                      crossOrigin: "anonymous"
-                  })
-              }));
-          }
-          
-          const labelDom = document.getElementById('infopanel_' + mapid + '_' + key);
-          if (labelDom) {
-              const closeButton = labelDom.querySelector('.wpol-infopanel-close');
-              if (closeButton) {
-                  closeButton.addEventListener('click', (e) => {
-                      e.stopPropagation(); 
-                      closePanel(labelDom);
-                  });
+          const loadSvgStyle = (url, height, callback) => {
+              if (iconCache[url]) {
+                  return callback(iconCache[url]);
               }
-              overlays.push(new Overlay({
-                  position: fromLonLat(lonLatCoords),
-                  positioning: 'bottom-center',
-                  offset: [0, -(markerint + 12)],
-                  element: labelDom,
-              }));
-              feature.set('panel', labelDom);
-          }
+              fetch(url)
+                  .then(res => res.text())
+                  .then(svgText => {
+                      const svg = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
+                      
+                      // Ricaviamo il rapporto d'aspetto dal viewBox (o da width/height se presenti)
+                      const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+                      const nativeW = vb[2] || parseFloat(svg.getAttribute('width')) || height;
+                      const nativeH = vb[3] || parseFloat(svg.getAttribute('height')) || height;
+                      
+                      // Calcoliamo la larghezza proporzionale all'altezza desiderata
+                      const calculatedWidth = Math.round(height * (nativeW / nativeH));
 
-          const title = datamarker.title || '';
-          const infoboxText = datamarker.infobox_text || '';
-          const searchableText = ((title || '') + ' ' + (infoboxText || '')).toLowerCase().replace(/\s+/g, ' ').trim();
-          feature.set('title', title);
-          feature.set('searchable_text', searchableText);
+                      // Fissiamo le dimensioni in pixel sull'SVG per non far sballare Safari/Chrome
+                      svg.setAttribute('width', calculatedWidth);
+                      svg.setAttribute('height', height);
 
-          features.push(feature);
-      });
+                      const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+                      
+                      const style = new Style({
+                          image: new Icon({
+                              src: dataUrl,
+                              width: calculatedWidth,
+                              height: height,
+                              anchor: [0.5, 1],
+                              anchorXUnits: 'fraction',
+                              anchorYUnits: 'fraction'
+                          })
+                      });
 
-      markersSource.addFeatures(features);
-      return overlays;
-  };
+                      iconCache[url] = style;
+                      callback(style);
+                  })
+                  .catch(() => {
+                      // Fallback base se il fetch fallisce
+                      callback(new Style({
+                          image: new Icon({ src: url, height, anchor: [0.5, 1] })
+                      }));
+                  });
+          };
+
+          const setUpData = () => {
+              const wrapoverlay = mapblock.querySelector('#wrap-overlay-' + mapid);
+              if (!wrapoverlay) return [];
+              const allinfomarkers = wrapoverlay.querySelectorAll(".wpol-infomarker");
+              const features = [];
+              const overlays = [];
+
+              allinfomarkers.forEach((infomarkerdom, key) => {
+                  const datamarker = JSON.parse(infomarkerdom.dataset.marker);
+                  if (datamarker.lon == null || datamarker.lat == null) return;
+
+                  const cleanLon = parseFloat(datamarker.lon.toString().replace(',', '.'));
+                  const cleanLat = parseFloat(datamarker.lat.toString().replace(',', '.'));
+                  if (isNaN(cleanLon) || isNaN(cleanLat)) return;
+                  
+                  const lonLatCoords = [cleanLon, cleanLat];
+                  const feature = new Feature(new Point(fromLonLat(lonLatCoords)));
+                  
+                  const DEFAULT_MARKER_SIZE = 24;
+                  const markerint = parseFloat(datamarker.size) || DEFAULT_MARKER_SIZE;
+                  const iconUrl = datamarker.icon || '';
+
+                  // Caricamento icona proporzionata
+                  if (/\.svg(\?.*)?$/i.test(iconUrl)) {
+                      loadSvgStyle(iconUrl, markerint, (style) => {
+                          feature.set('stile', style);
+                      });
+                  } else if (iconUrl) {
+                      feature.set('stile', new Style({
+                          image: new Icon({
+                              src: iconUrl,
+                              height: markerint,
+                              anchor: [0.5, 1],
+                              crossOrigin: "anonymous"
+                          })
+                      }));
+                  }
+                  
+                  const labelDom = document.getElementById('infopanel_' + mapid + '_' + key);
+                  if (labelDom) {
+                      const closeButton = labelDom.querySelector('.wpol-infopanel-close');
+                      if (closeButton) {
+                          closeButton.addEventListener('click', (e) => {
+                              e.stopPropagation(); 
+                              closePanel(labelDom);
+                          });
+                      }
+                      overlays.push(new Overlay({
+                          position: fromLonLat(lonLatCoords),
+                          positioning: 'bottom-center',
+                          offset: [0, -(markerint + 12)],
+                          element: labelDom,
+                      }));
+                      feature.set('panel', labelDom);
+                  }
+
+                  const title = datamarker.title || '';
+                  const infoboxText = datamarker.infobox_text || '';
+                  const searchableText = ((title || '') + ' ' + (infoboxText || '')).toLowerCase().replace(/\s+/g, ' ').trim();
+                  feature.set('title', title);
+                  feature.set('searchable_text', searchableText);
+
+                  features.push(feature);
+              });
+
+              markersSource.addFeatures(features);
+              return overlays;
+          };
 
           const drawSavedRoutes = () => {
               if (!routes || routes.length === 0) return;
@@ -51904,8 +51897,17 @@ var venomaps = (function () {
           // --- FIT DELLA VISTA ---
           // Calcola l'estensione combinata di marker, rotte e (opzionalmente) basemap vettoriale,
           // poi applica il fit. Evita sovrascritture tra fetch asincrono e timeout.
-          const fitView = () => {
+          const fitView = ( extraOpts = {} ) => {
               if ( ! map ) return;
+
+              // Se il contenitore è temporaneamente nascosto (es. tab/accordion 0x0),
+              // rimanda il fit a quando ResizeObserver rileva dimensioni valide.
+              const mapSize = map.getSize();
+              if ( ! mapSize || mapSize[ 0 ] <= 0 || mapSize[ 1 ] <= 0 ) {
+                  pendingFitOpts = { ...extraOpts };
+                  return;
+              }
+
               const combinedExtent = createEmpty();
               let hasContent = false;
 
@@ -51917,19 +51919,16 @@ var venomaps = (function () {
                   extend$1( combinedExtent, savedRoutesSource.getExtent() );
                   hasContent = true;
               }
-
-              // Fit sulla basemap vettoriale solo se espressamente richiesto
-              // e non c'è altro contenuto da inquadrare.
-              if ( vectorFitCenter && ! hasContent && vectorSource && vectorSource.getFeatures().length > 0 ) {
+              if ( vectorFitCenter && vectorSource && vectorSource.getFeatures().length > 0 ) {
                   const vExtent = vectorSource.getExtent();
-                  if ( vExtent && vExtent[0] < Infinity ) {
+                  if ( vExtent && vExtent[ 0 ] < Infinity ) {
                       extend$1( combinedExtent, vExtent );
                       hasContent = true;
                   }
               }
 
-              if ( hasContent && combinedExtent[0] < Infinity ) {
-                  const opts = { padding: [ 50, 50, 50, 50 ], duration: 1000 };
+              if ( hasContent && combinedExtent[ 0 ] < Infinity ) {
+                  const opts = { padding: [ 50, 50, 50, 50 ], duration: 1000, ...extraOpts };
                   if ( zoom_markers ) {
                       opts.maxZoom = 16;
                   } else if ( vectorFitCenter ) {
@@ -52133,52 +52132,6 @@ var venomaps = (function () {
               }
           };
 
-          // const getDirections = async () => {
-          //     if (!('geolocation' in navigator)) return;
-          //     const button = document.getElementById('get-directions-' + mapid);
-          //     button.disabled = true;
-          //     button.textContent = 'Trovo la posizione...';
-
-          //     navigator.geolocation.getCurrentPosition(async (position) => {
-          //         geolocationRouteSource.clear();
-          //         const userLon = position.coords.longitude;
-          //         const userLat = position.coords.latitude;
-          //         const userMarker = new Feature({ geometry: new Point(fromLonLat([userLon, userLat])) });
-          //         userMarker.setStyle(new Style({ image: new Circle({ radius: 8, fill: new Fill({ color: '#2a6fdb' }), stroke: new Stroke({ color: '#ffffff', width: 2 }) }) }));
-          //         geolocationRouteSource.addFeature(userMarker);
-                  
-          //         button.textContent = 'Calcolo il percorso...';
-          //         const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${userLon},${userLat};${destination.lon},${destination.lat}?overview=full&geometries=geojson&alternatives=true&steps=true`;
-
-          //         try {
-          //             const response = await fetch(osrmUrl);
-          //             const data = await response.json();
-          //             if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) throw new Error('No routes');
-
-          //             data.routes.forEach((route, index) => {
-          //                 const routeGeometry = new LineString(route.geometry.coordinates).transform('EPSG:4326', 'EPSG:3857');
-          //                 const routeFeature = new Feature({ geometry: routeGeometry });
-          //                 routeFeature.set('route_data', route);
-          //                 routeFeature.set('is_geolocation_route', true);
-          //                 routeFeature.setStyle(index === 0 ? primaryRouteStyle : alternativeRouteStyle);
-          //                 geolocationRouteSource.addFeature(routeFeature);
-          //             });
-
-          //             logDirections(data.routes[0], 'Indicazioni dalla tua posizione');
-          //             map.getView().fit(geolocationRouteSource.getExtent(), { padding: [50, 50, 50, 50], duration: 1000 });
-          //         } catch (error) {
-          //             alert('Impossibile calcolare il percorso.');
-          //         } finally {
-          //             button.disabled = false;
-          //             button.textContent = 'Get Directions';
-          //         }
-          //     }, () => {
-          //         alert('Posizione non disponibile.');
-          //         button.disabled = false;
-          //         button.textContent = 'Get Directions';
-          //     });
-          // };
-
           // --- ESECUZIONE ---
           const overlays = setUpData();
           drawSavedRoutes();
@@ -52195,16 +52148,53 @@ var venomaps = (function () {
 
           map = new Map$1({
               target: 'venomaps_' + mapid,
-              view: new View({ center: pos, zoom: zoom, maxZoom: 18, minZoom: 2 }),
+              view: new View( { center: pos, zoom: initialZoom, maxZoom: 18, minZoom: 2 } ),
               layers: [
                   ...( isVector && vectorLayer ? [ vectorLayer ] : [ new TileLayer({ source: new OSM(sourcesettings) }) ]),
                   savedRoutesLayer,
-                  geolocationRouteLayer,
+                  // geolocationRouteLayer,
                   markerLayer
               ],
               controls: defaults$1({ attributionOptions: { collapsible: true } }).extend([new FullScreen()]),
               interactions: defaults({ mouseWheelZoom: Boolean(infomap.zoom_scroll) })
           });
+
+          // Mantiene aggiornata la dimensione reale della mappa (utile per layout responsive, tab, ecc.)
+          if ( mapTarget && 'ResizeObserver' in window ) {
+              const resizeObserver = new ResizeObserver( () => {
+                  map.updateSize();
+                  if ( pendingFitOpts ) {
+                      const opts = pendingFitOpts;
+                      pendingFitOpts = null;
+                      fitView( opts );
+                  }
+              } );
+              resizeObserver.observe( mapTarget );
+          }
+
+          // Fit iniziale sui soli marker/rotte se non dobbiamo attendere il GeoJSON vettoriale
+          if ( zoom_markers && ! ( vectorFitCenter && isVector && vectorUrl ) ) {
+              fitView();
+          }
+
+          // Caricamento GeoJSON differito e lazy
+          if ( isVector && vectorUrl && vectorSource ) {
+              scheduleVectorLoad( () => {
+                  loadVectorGeoJson( vectorUrl )
+                      .then( ( features ) => {
+                          vectorSource.addFeatures( features );
+                          if ( vectorFitCenter ) {
+                              fitView( { duration: 0 } );
+                          }
+                      } )
+                      .catch( ( err ) => {
+                          console.error( '[VenoMaps Vector] load error:', err );
+                          if ( zoom_markers ) {
+                              fitView( { duration: 0 } );
+                          }
+                      } );
+              } );
+          }
 
           overlays.forEach(overlay => map.addOverlay(overlay));
 
@@ -52227,12 +52217,6 @@ var venomaps = (function () {
                   }
               }
           });
-
-          // Fit iniziale: se Auto-fit Map è attivo, inquadra marker e rotte.
-          // Per le vector map, il fit sulla basemap avviene solo se non c'è altro contenuto.
-          if ( zoom_markers || ( vectorFitCenter && isVector && vectorUrl ) ) {
-              fitView();
-          }
 
           // Chiudi gli infopanel dei marker che vengono inglobati in un cluster (es. zoom out)
           // Differito con setTimeout per non interferire con il ciclo di ricalcolo di OpenLayers
@@ -52275,11 +52259,6 @@ var venomaps = (function () {
               // La selezione da <datalist> su alcuni browser scatena change anziché input
               // searchInput.addEventListener("change", (e) => runSearch(e.target.value));
           }
-
-          // const directionsButton = document.getElementById('get-directions-' + mapid);
-          // if (directionsButton && destination) {
-          //     directionsButton.addEventListener('click', getDirections);
-          // }
 
           map.on('click', (event) => {
               if (routeInfoOverlay) {
@@ -52342,7 +52321,6 @@ var venomaps = (function () {
               const hit = map.hasFeatureAtPixel(e.pixel, { layerFilter: l => l === markerLayer });
               map.getTargetElement().style.cursor = hit ? 'pointer' : '';
           });
-
       },
 
       /**

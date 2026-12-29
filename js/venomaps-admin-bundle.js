@@ -6930,9 +6930,10 @@
    * @return {import('ol/style/Image').default}
    */
   function getPointSymbol(shape, size, color) {
-      const radius = Math.max(parseInt(size, 10) || 1, 1);
+      const parsedSize = Number(size);
+      const radius = Number.isFinite(parsedSize) && parsedSize > 0 ? Math.max(parsedSize, 0.5) : 1;
       const fill   = new Fill({ color: color });
-      const cross_size = radius * 2;
+      const cross_size = Math.max(Math.round(radius * 2), 2);
       const cross_color = asString(fill.getColor());
       const cross_svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${cross_size}" height="${cross_size}" viewBox="0 0 100 100">
     <path d="M38,0 H62 V38 H100 V62 H62 V100 H38 V62 H0 V38 H38 Z" fill="${cross_color}"/></svg>`;
@@ -6971,6 +6972,8 @@
           case 'cross':
               return new Icon({
                   src: `data:image/svg+xml;utf8,${encodeURIComponent(cross_svg)}`,
+                  width: cross_size,
+                  height: cross_size,
               });
           case 'star':
               return new RegularShape({
